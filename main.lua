@@ -1,5 +1,5 @@
 -- ============================================================================
--- CHICKEN WING BURGER HUB  |  V-1.0.2 (REBUILT & FIXED)
+-- CHICKEN WING BURGER HUB  |  V-1.0.3
 -- PART 1 OF 4: Core Config, Persistence, Tooltip/Info Engine & Password Gate
 -- ============================================================================
 
@@ -56,7 +56,7 @@ end
 -- Constants & Config
 local CFG = {
 	HUB_NAME = "Chicken Wing Burger Hub",
-	CURRENT_VERSION = "V-1.0.2",
+	CURRENT_VERSION = "V-1.0.3",
 	SIDEBAR_WIDTH = 152,
 	TAB_HEIGHT = 34,
 	TAB_GAP = 6,
@@ -130,12 +130,25 @@ local CFG = {
 	hasKeyAPI = (type(keypress) == "function" and type(keyrelease) == "function")
 }
 
--- Changelog History (Unchanged)
+-- Changelog History (with dates)
 local CHANGELOG = {
 	{
-		version = "V-1.0.2",
+		version = "V-1.0.3",
+		date = "11/28/26",
 		tag = "NEW",
 		tagColor = Color3.fromRGB(52, 222, 134),
+		notes = {
+			"Added Notifications category in Settings (Macro, POS, Zone, and Other toggles) and made the minimize toast show only once per launch",
+			"Added per-macro Delay Between Keys / Layers (ms), editable Wait row durations, and an editable cycle count box for Amount mode",
+			"Rebuilt Auto Join with an event-driven cache for zero FPS drop and upgraded FPS Optimized Mode to strip shadows, bloom, glows, and tweens",
+			"Fixed POS Calculator & Zones character detection for custom rigs, restored the Theme Studio HSV picker & categorized Settings, added visible resize grip dots, and added release dates to News"
+		}
+	},
+	{
+		version = "V-1.0.2",
+		date = "11/28/26",
+		tag = "PREV",
+		tagColor = Color3.fromRGB(132, 94, 247),
 		notes = {
 			"TG Macro-Style Action Layers: recorded keys, clicks, and waits now appear as individual rows with ▲ / ▼ reordering and highlighted Spot / When buttons",
 			"Added Auto Join tab: detects 'Join Spot' on any court (ignores 'Leave Spot'), supports Instant or custom delay (sec), and triggers via Keybind or Box Click",
@@ -146,6 +159,7 @@ local CHANGELOG = {
 	},
 	{
 		version = "V-1.0.1",
+		date = "11/27/26",
 		tag = "PREV",
 		tagColor = Color3.fromRGB(132, 94, 247),
 		notes = {
@@ -156,6 +170,7 @@ local CHANGELOG = {
 	},
 	{
 		version = "V-1.0.0",
+		date = "11/27/26",
 		tag = "1'ST RELEASE",
 		tagColor = Color3.fromRGB(245, 145, 42),
 		notes = {
@@ -181,7 +196,11 @@ local settings = {
 	fpsOptimized = false,
 	glowingBorder = true,
 	uiBloom = true,
+	-- Notification Categories
 	macroNotifications = false,
+	posNotifications = true,
+	zoneNotifications = true,
+	otherNotifications = true,
 	zoneVisualsMaster = true,
 	debugMenu = false,
 	lastSeenVersion = "",
@@ -199,6 +218,7 @@ local state = {
 	isRecording = false,
 	isPaused = false,
 	isMinimized = false,
+	hasShownMinNotify = false,
 	activeTab = "main",
 	isResizing = false,
 	activeToast = nil,
@@ -237,6 +257,7 @@ local state = {
 	posHeldKeys = {},
 	cachedHum = nil,
 	cachedRoot = nil,
+	lastCharScan = 0,
 	-- Zones Runtime State
 	zoneDraftCorners = { nil, nil, nil, nil },
 	zoneDraftMacro = nil,
@@ -477,6 +498,9 @@ function F.saveSettingsToDisk()
 			glowingBorder = settings.glowingBorder,
 			uiBloom = settings.uiBloom,
 			macroNotifications = settings.macroNotifications,
+			posNotifications = settings.posNotifications,
+			zoneNotifications = settings.zoneNotifications,
+			otherNotifications = settings.otherNotifications,
 			zoneVisualsMaster = settings.zoneVisualsMaster,
 			debugMenu = settings.debugMenu,
 			lastSeenVersion = settings.lastSeenVersion,
@@ -520,6 +544,9 @@ function F.loadSettingsFromDisk()
 		if type(decoded.glowingBorder) == "boolean" then settings.glowingBorder = decoded.glowingBorder end
 		if type(decoded.uiBloom) == "boolean" then settings.uiBloom = decoded.uiBloom end
 		if type(decoded.macroNotifications) == "boolean" then settings.macroNotifications = decoded.macroNotifications end
+		if type(decoded.posNotifications) == "boolean" then settings.posNotifications = decoded.posNotifications end
+		if type(decoded.zoneNotifications) == "boolean" then settings.zoneNotifications = decoded.zoneNotifications end
+		if type(decoded.otherNotifications) == "boolean" then settings.otherNotifications = decoded.otherNotifications end
 		if type(decoded.zoneVisualsMaster) == "boolean" then settings.zoneVisualsMaster = decoded.zoneVisualsMaster end
 		if type(decoded.debugMenu) == "boolean" then settings.debugMenu = decoded.debugMenu end
 		if type(decoded.lastSeenVersion) == "string" then settings.lastSeenVersion = decoded.lastSeenVersion end
@@ -2119,7 +2146,7 @@ do
 
 	local ajR1Lbl = Instance.new("TextLabel", ajRow1)
 	ajR1Lbl.Position = UDim2.new(0, 12, 0, 0)
-	ajR1Lbl.Size = UDim2.new(1, -80, 1, 0)
+	ajR1Lbl.Size = UDim2.new(1, -92, 1, 0)
 	ajR1Lbl.BackgroundTransparency = 1
 	ajR1Lbl.Text = "Enable Auto Join"
 	ajR1Lbl.TextXAlignment = Enum.TextXAlignment.Left
@@ -2138,7 +2165,7 @@ do
 			UI.AutoJoinStatusLbl.Text = val and "Watching for 'Join Spot' on any court..." or "Disabled  •  Toggle ON to watch"
 		end
 	end)
-	F.attachInfoBadge(ajRow1, "Watches your screen for any court's 'Join Spot' prompt and joins automatically. Ignores 'Leave Spot' so it never steps off.", -16, 2)
+	F.attachInfoBadge(ajRow1, "Watches your screen for any court's 'Join Spot' prompt and joins automatically. Ignores 'Leave Spot' so it never steps off.", -76, 14)
 
 	-- Row 2: Join Delay (Seconds) — 0 = Instant
 	local ajRow2 = regRow(Instance.new("Frame", ajCard))
@@ -2151,16 +2178,17 @@ do
 
 	local ajR2Lbl = Instance.new("TextLabel", ajRow2)
 	ajR2Lbl.Position = UDim2.new(0, 12, 0, 0)
-	ajR2Lbl.Size = UDim2.new(1, -132, 1, 0)
+	ajR2Lbl.Size = UDim2.new(1, -134, 1, 0)
 	ajR2Lbl.BackgroundTransparency = 1
 	ajR2Lbl.Text = "Join Delay (Seconds, 0 = Instant)"
 	ajR2Lbl.TextXAlignment = Enum.TextXAlignment.Left
 	ajR2Lbl.TextColor3 = THEME.Text
 	ajR2Lbl.Font = Enum.Font.GothamSemibold
 	ajR2Lbl.TextSize = 11
+	ajR2Lbl.TextTruncate = Enum.TextTruncate.AtEnd
 
 	UI.AutoJoinDelayBox = Instance.new("TextBox", ajRow2)
-	UI.AutoJoinDelayBox.Position = UDim2.new(1, -104, 0.5, -12)
+	UI.AutoJoinDelayBox.Position = UDim2.new(1, -94, 0.5, -12)
 	UI.AutoJoinDelayBox.Size = UDim2.new(0, 82, 0, 24)
 	UI.AutoJoinDelayBox.BackgroundColor3 = THEME.PillIdle
 	UI.AutoJoinDelayBox.Text = tostring(settings.autoJoinDelaySec)
@@ -2170,7 +2198,7 @@ do
 	UI.AutoJoinDelayBox.TextSize = 12
 	UI.AutoJoinDelayBox.BorderSizePixel = 0
 	F.addCorner(UI.AutoJoinDelayBox, UDim.new(1, 0))
-	F.attachInfoBadge(ajRow2, "Set to 0 to join instantly when 'Join Spot' appears, or enter seconds (e.g. 0.5 or 2) to wait before joining.", -16, 2)
+	F.attachInfoBadge(ajRow2, "Set to 0 to join instantly when 'Join Spot' appears, or enter seconds (e.g. 0.5 or 2) to wait before joining.", -116, 14)
 
 	-- Row 3: Trigger Method (Press Keybind vs Click Box)
 	local ajRow3 = regRow(Instance.new("Frame", ajCard))
@@ -2183,18 +2211,19 @@ do
 
 	local ajR3Lbl = Instance.new("TextLabel", ajRow3)
 	ajR3Lbl.Position = UDim2.new(0, 12, 0, 0)
-	ajR3Lbl.Size = UDim2.new(1, -196, 1, 0)
+	ajR3Lbl.Size = UDim2.new(1, -200, 1, 0)
 	ajR3Lbl.BackgroundTransparency = 1
 	ajR3Lbl.Text = "Trigger Method & Key"
 	ajR3Lbl.TextXAlignment = Enum.TextXAlignment.Left
 	ajR3Lbl.TextColor3 = THEME.Text
 	ajR3Lbl.Font = Enum.Font.GothamSemibold
 	ajR3Lbl.TextSize = 11
+	ajR3Lbl.TextTruncate = Enum.TextTruncate.AtEnd
 
 	UI.AutoJoinModeBtn = F.makePillButton(
 		ajRow3,
 		settings.autoJoinMode == "click" and "Click Box" or "Press Key",
-		UDim2.new(1, -172, 0.5, -12),
+		UDim2.new(1, -162, 0.5, -12),
 		UDim2.new(0, 76, 0, 24),
 		THEME.Accent
 	)
@@ -2204,12 +2233,12 @@ do
 	UI.AutoJoinKeyBtn = F.makePillButton(
 		ajRow3,
 		"Key: " .. F.keyLabel(settings.autoJoinKey),
-		UDim2.new(1, -90, 0.5, -12),
+		UDim2.new(1, -80, 0.5, -12),
 		UDim2.new(0, 68, 0, 24),
 		THEME.PillIdle
 	)
 	UI.AutoJoinKeyBtn.TextSize = 10
-	F.attachInfoBadge(ajRow3, "Press Key taps your court interact key (default ] or E). Click Box clicks the on-screen Join Spot prompt directly.", -16, 2)
+	F.attachInfoBadge(ajRow3, "Press Key taps your court interact key (default ] or E). Click Box clicks the on-screen Join Spot prompt directly.", -184, 14)
 
 	-- Row 4: Live Status Pill
 	UI.AutoJoinStatusPill = regRow(Instance.new("Frame", ajCard))
@@ -2231,7 +2260,7 @@ do
 	UI.AutoJoinStatusLbl.TextXAlignment = Enum.TextXAlignment.Left
 end
 -- ============================================================================
--- PART 3 OF 4: News, Theme (HSV), Categorized Settings, Debug, Resize & Engines
+-- PART 3 OF 4: News (Dates), Theme (HSV), Settings (+Notifs), Resize & Engines
 -- ============================================================================
 
 local function regSurface3(obj)
@@ -2250,12 +2279,12 @@ local function regScroll3(obj)
 end
 
 ----------------------------------------------------------------
--- PAGES 5..8: NEWS, THEME STUDIO (HSV), SETTINGS & DEBUG
+-- PAGES 5..8: NEWS (WITH DATES), THEME STUDIO (HSV), SETTINGS & DEBUG
 ----------------------------------------------------------------
 do
 	local vp = UI.Viewport
 
-	-- ================= PAGE 5: NEWS / CHANGELOG (UNCHANGED) =================
+	-- ================= PAGE 5: NEWS / CHANGELOG (WITH BOTTOM-LEFT DATES) =================
 	local newsPage = Instance.new("Frame", vp)
 	newsPage.Size = UDim2.new(1, 0, 1, 0)
 	newsPage.BackgroundTransparency = 1
@@ -2278,7 +2307,7 @@ do
 			local approxLines = math.max(1, math.ceil(#line / 54))
 			notesH += (approxLines * 15) + 6
 		end
-		local cardH = 38 + notesH + 8
+		local cardH = 38 + notesH + 24
 
 		local card = regSurface3(Instance.new("Frame", nScroll))
 		card.Position = UDim2.new(0, 0, 0, ny)
@@ -2324,6 +2353,20 @@ do
 			nl.Font = Enum.Font.GothamMedium
 			nl.TextSize = 11
 			ly += lh + 2
+		end
+
+		-- Bottom-Left Release Date
+		if entry.date and entry.date ~= "" then
+			local dateLbl = Instance.new("TextLabel", card)
+			dateLbl.Position = UDim2.new(0, 14, 1, -20)
+			dateLbl.Size = UDim2.new(0, 120, 0, 14)
+			dateLbl.BackgroundTransparency = 1
+			dateLbl.Text = entry.date
+			dateLbl.TextXAlignment = Enum.TextXAlignment.Left
+			dateLbl.TextColor3 = THEME.SubText
+			dateLbl.TextTransparency = 0.35
+			dateLbl.Font = Enum.Font.Code
+			dateLbl.TextSize = 10
 		end
 
 		ny += cardH + 10
@@ -2589,7 +2632,7 @@ do
 
 	tScroll.CanvasSize = UDim2.new(0, 0, 0, 286)
 
-	-- ================= PAGE 7: CATEGORIZED SETTINGS =================
+	-- ================= PAGE 7: CATEGORIZED SETTINGS (+ NOTIFICATIONS) =================
 	local setPage = Instance.new("Frame", vp)
 	setPage.Size = UDim2.new(1, 0, 1, 0)
 	setPage.BackgroundTransparency = 1
@@ -2621,7 +2664,6 @@ do
 		sy += 20
 	end
 
-	-- badgeOffsetX places (i) cleanly to the left of the row's control so it never clips
 	local function addSetRow(label, infoTip, badgeOffsetX)
 		local row = regSurface3(Instance.new("Frame", sScroll))
 		row.Position = UDim2.new(0, 0, 0, sy)
@@ -2697,13 +2739,33 @@ do
 		F.saveSettingsToDisk()
 	end)
 
-	local rNotif = addSetRow("Macro Start/Stop Toasts", "Shows a brief toast banner whenever a macro starts or stops.", -76)
-	F.makeToggleSwitch(rNotif, settings.macroNotifications, function(v)
+	-- CATEGORY 3: NOTIFICATIONS
+	addCategory("Notifications")
+	local rNotifMacro = addSetRow("Macro Notifications", "Shows toast alerts when macros start or stop.", -76)
+	F.makeToggleSwitch(rNotifMacro, settings.macroNotifications, function(v)
 		settings.macroNotifications = v
 		F.saveSettingsToDisk()
 	end)
 
-	-- CATEGORY 3: WINDOW & LAYOUT
+	local rNotifPos = addSetRow("POS Notifications", "Shows toast alerts for POS walks, saves, and arrivals.", -76)
+	F.makeToggleSwitch(rNotifPos, settings.posNotifications, function(v)
+		settings.posNotifications = v
+		F.saveSettingsToDisk()
+	end)
+
+	local rNotifZone = addSetRow("Zone Notifications", "Shows toast alerts when saving zones or triggering zone actions.", -76)
+	F.makeToggleSwitch(rNotifZone, settings.zoneNotifications, function(v)
+		settings.zoneNotifications = v
+		F.saveSettingsToDisk()
+	end)
+
+	local rNotifOther = addSetRow("Other Notifications", "Shows general hub alerts (Auto Join, first minimize reminder, etc.).", -76)
+	F.makeToggleSwitch(rNotifOther, settings.otherNotifications, function(v)
+		settings.otherNotifications = v
+		F.saveSettingsToDisk()
+	end)
+
+	-- CATEGORY 4: WINDOW & LAYOUT
 	addCategory("Window & Layout")
 	local rOrient = addSetRow("Window Orientation", "Switches between compact Vertical and wide Horizontal two-column layouts.", -130)
 	UI.OrientBtn = F.makePillButton(
@@ -2723,7 +2785,7 @@ do
 		if F.updateResizeHandlesVisibility then F.updateResizeHandlesVisibility() end
 	end)
 
-	-- CATEGORY 4: VISUALS & PERFORMANCE (RESTORED TO SETTINGS)
+	-- CATEGORY 5: VISUALS & PERFORMANCE
 	addCategory("Visuals & Performance")
 	local rFps = addSetRow("FPS Optimized Mode", "Disables shadows, bloom, border rotation, and UI tweens, and throttles background ticks.", -76)
 	F.makeToggleSwitch(rFps, settings.fpsOptimized, function(v)
@@ -2746,7 +2808,7 @@ do
 		if F.applyTheme then F.applyTheme() end
 	end)
 
-	-- CATEGORY 5: DEVELOPER
+	-- CATEGORY 6: DEVELOPER
 	addCategory("Developer")
 	local rDbg = addSetRow("Developer Debug Tab", "Reveals the Debug tab in the sidebar for live logs and diagnostics.", -76)
 	F.makeToggleSwitch(rDbg, settings.debugMenu, function(v)
@@ -2963,37 +3025,115 @@ UI.OrientBtn.MouseButton1Click:Connect(function()
 end)
 
 ----------------------------------------------------------------
--- FIXED CHARACTER RESOLVER & POS CALCULATOR ENGINE
+-- MULTI-FALLBACK CHARACTER RESOLVER (FIXES CUSTOM RIGS / POS / ZONES)
 ----------------------------------------------------------------
 F.addConn(player.CharacterAdded:Connect(function()
 	state.cachedRoot = nil
 	state.cachedHum = nil
+	state.lastCharScan = 0
 end))
 
+local function extractRigParts(model)
+	if not model then return nil, nil end
+	if model:IsA("BasePart") then
+		local p = model.Parent
+		local hum = p and p:FindFirstChildOfClass("Humanoid") or nil
+		return model, hum
+	end
+	if not model:IsA("Instance") then return nil, nil end
+	local hum = model:FindFirstChildOfClass("Humanoid")
+	local root = (hum and hum.RootPart)
+		or model:FindFirstChild("HumanoidRootPart")
+		or (model:IsA("Model") and model.PrimaryPart)
+		or model:FindFirstChild("UpperTorso")
+		or model:FindFirstChild("Torso")
+		or model:FindFirstChild("Head")
+		or model:FindFirstChildWhichIsA("BasePart")
+	if not root and model:IsA("Model") then
+		root = model:FindFirstChildWhichIsA("BasePart", true)
+	end
+	return root, hum
+end
+
 function F.getCharParts()
-	if state.cachedRoot and state.cachedRoot.Parent then
-		if not state.cachedHum or not state.cachedHum.Parent then
-			local char = player.Character
-			if char then state.cachedHum = char:FindFirstChildOfClass("Humanoid") end
+	-- 1. Fast path: cached root is still alive inside workspace
+	if state.cachedRoot and state.cachedRoot:IsDescendantOf(workspace) then
+		if not state.cachedHum or not state.cachedHum:IsDescendantOf(workspace) then
+			local parent = state.cachedRoot.Parent
+			state.cachedHum = parent and parent:FindFirstChildOfClass("Humanoid") or nil
 		end
 		return state.cachedRoot, state.cachedHum
 	end
 
-	local char = player.Character
-	if not char then return nil, nil end
+	state.cachedRoot = nil
+	state.cachedHum = nil
 
-	local root = char:FindFirstChild("HumanoidRootPart")
-		or char.PrimaryPart
-		or char:FindFirstChild("UpperTorso")
-		or char:FindFirstChild("Torso")
-		or char:FindFirstChildWhichIsA("BasePart")
-	local hum = char:FindFirstChildOfClass("Humanoid")
+	-- 2. Standard player.Character
+	local r, h = extractRigParts(player.Character)
+	if r then
+		state.cachedRoot, state.cachedHum = r, h
+		return r, h
+	end
 
-	state.cachedRoot = root
-	state.cachedHum = hum
-	return root, hum
+	-- 3. Active CameraSubject (works in custom-rig games where player.Character is nil)
+	local cam = workspace.CurrentCamera
+	local subj = cam and cam.CameraSubject
+	if subj then
+		if subj:IsA("Humanoid") then
+			r, h = extractRigParts(subj.Parent)
+			if r then
+				state.cachedRoot, state.cachedHum = r, subj
+				return r, subj
+			end
+		elseif subj:IsA("BasePart") then
+			r, h = extractRigParts(subj.Parent)
+			r = r or subj
+			state.cachedRoot, state.cachedHum = r, h
+			return r, h
+		end
+	end
+
+	-- 4. Direct workspace & common character container lookup
+	local containers = {
+		workspace,
+		workspace:FindFirstChild("Players"),
+		workspace:FindFirstChild("Characters"),
+		workspace:FindFirstChild("Entities"),
+		workspace:FindFirstChild("Living")
+	}
+	for _, folder in ipairs(containers) do
+		if folder then
+			local m = folder:FindFirstChild(player.Name) or (player.DisplayName ~= "" and folder:FindFirstChild(player.DisplayName))
+			if m then
+				r, h = extractRigParts(m)
+				if r then
+					state.cachedRoot, state.cachedHum = r, h
+					return r, h
+				end
+			end
+		end
+	end
+
+	-- 5. Throttled workspace fallback scan (max once per 1.5s)
+	local now = os.clock()
+	if (now - (state.lastCharScan or 0)) >= 1.5 then
+		state.lastCharScan = now
+		local found = workspace:FindFirstChild(player.Name, true)
+		if found then
+			r, h = extractRigParts(found)
+			if r then
+				state.cachedRoot, state.cachedHum = r, h
+				return r, h
+			end
+		end
+	end
+
+	return nil, nil
 end
 
+----------------------------------------------------------------
+-- POS CALCULATOR ENGINE
+----------------------------------------------------------------
 function F.parseVector3(str)
 	if type(str) ~= "string" then return nil end
 	local nums = {}
@@ -3012,7 +3152,7 @@ function F.setPosStatus(msg)
 	end
 end
 
-function F.stopPosWalk(reason)
+function F.stopPosWalk(reason, notifyUser)
 	state.posWalkId += 1
 	state.posWalking = false
 	state.posActiveProfile = nil
@@ -3026,7 +3166,12 @@ function F.stopPosWalk(reason)
 		UI.PosWalkBtn.Text = "Walk to Location"
 		UI.PosWalkBtn.BackgroundColor3 = THEME.Green
 	end
-	if reason then F.setPosStatus(reason) end
+	if reason then
+		F.setPosStatus(reason)
+		if notifyUser and F.notify then
+			F.notify("pos", "POS: " .. reason, THEME.Accent, 2.0)
+		end
+	end
 	if F.refreshPosList then F.refreshPosList() end
 end
 
@@ -3038,6 +3183,7 @@ function F.walkToPos(targetVec, profileRef, zoneId)
 	local root, hum = F.getCharParts()
 	if not root then
 		F.setPosStatus("Character not found")
+		if F.notify then F.notify("pos", "POS: Character not found", THEME.Red, 2.0) end
 		return false
 	end
 
@@ -3053,6 +3199,10 @@ function F.walkToPos(targetVec, profileRef, zoneId)
 		UI.PosWalkBtn.BackgroundColor3 = THEME.Red
 	end
 	F.setPosStatus(string.format("Walking via %s...", CFG.POS_METHODS[state.posWalkMode]))
+	if F.notify then
+		local targetName = (profileRef and profileRef.name) or "Target"
+		F.notify("pos", "Walking to " .. targetName, THEME.GreenBright, 1.8)
+	end
 	if F.refreshPosList then F.refreshPosList() end
 
 	task.spawn(function()
@@ -3118,7 +3268,7 @@ function F.walkToPos(targetVec, profileRef, zoneId)
 		end
 
 		if state.posWalkId == myId then
-			F.stopPosWalk("Arrived at destination")
+			F.stopPosWalk("Arrived at destination", true)
 		end
 	end)
 	return true
@@ -3219,7 +3369,7 @@ function F.refreshPosList()
 		walkBtn.TextSize = 10
 		walkBtn.MouseButton1Click:Connect(function()
 			if isActive then
-				F.stopPosWalk("Stopped")
+				F.stopPosWalk("Stopped", true)
 			else
 				UI.PosTargetBox.Text = prof.text
 				F.walkToPos(prof.pos, prof, nil)
@@ -3255,6 +3405,7 @@ UI.PosCopyBtn.MouseButton1Click:Connect(function()
 		UI.PosTargetBox.Text = txt
 		if type(setclipboard) == "function" then pcall(setclipboard, txt) end
 		F.setPosStatus("Copied current position")
+		if F.notify then F.notify("pos", "Copied position: " .. txt, THEME.Accent, 1.8) end
 	else
 		F.setPosStatus("Character not found yet")
 	end
@@ -3262,7 +3413,7 @@ end)
 
 UI.PosWalkBtn.MouseButton1Click:Connect(function()
 	if state.posWalking then
-		F.stopPosWalk("Stopped by user")
+		F.stopPosWalk("Stopped by user", true)
 	else
 		local v = F.parseVector3(UI.PosTargetBox.Text)
 		if v then
@@ -3300,10 +3451,11 @@ UI.PosSaveBtn.MouseButton1Click:Connect(function()
 	F.savePosProfilesToDisk()
 	F.refreshPosList()
 	F.setPosStatus("Saved POS profile: " .. name)
+	if F.notify then F.notify("pos", "Saved POS profile: " .. name, THEME.GreenBright, 1.8) end
 end)
 
 ----------------------------------------------------------------
--- FIXED ZONES ENGINE (2D X/Z POLYGON, VISUALS, DUAL LINKS)
+-- ZONES ENGINE (2D X/Z POLYGON, VISUALS, DUAL LINKS)
 ----------------------------------------------------------------
 function F.pointInQuad2D(px, pz, corners)
 	local inside = false
@@ -3385,8 +3537,8 @@ for i = 1, 4 do
 			state.zoneDraftCorners[i] = root.Position - Vector3.new(0, 2.8, 0)
 			F.updateZoneDraftUI()
 			F.debugLog(string.format("Set Zone C%d at %.1f, %.1f, %.1f", i, root.Position.X, root.Position.Y, root.Position.Z))
-		elseif F.showToast then
-			F.showToast("Character not found — wait until spawned", THEME.Red, 2.2)
+		elseif F.notify then
+			F.notify("zone", "Character not found — wait until spawned", THEME.Red, 2.2)
 		end
 	end)
 end
@@ -3431,8 +3583,8 @@ end)
 UI.ZoneSaveBtn.MouseButton1Click:Connect(function()
 	for i = 1, 4 do
 		if not state.zoneDraftCorners[i] then
-			if F.showToast then
-				F.showToast("Set all 4 corners (C1–C4) before saving", THEME.Orange, 2.2)
+			if F.notify then
+				F.notify("zone", "Set all 4 corners (C1–C4) before saving", THEME.Orange, 2.2)
 			end
 			return
 		end
@@ -3463,7 +3615,7 @@ UI.ZoneSaveBtn.MouseButton1Click:Connect(function()
 	F.saveZonesToDisk()
 	F.refreshZoneList()
 	F.rebuildZoneVisuals()
-	if F.showToast then F.showToast("Saved zone: " .. name, THEME.GreenBright, 2.0) end
+	if F.notify then F.notify("zone", "Saved zone: " .. name, THEME.GreenBright, 2.0) end
 end)
 
 function F.refreshZoneList()
@@ -3582,6 +3734,7 @@ function F.stepZones()
 			if shouldTrigger and not z.active then
 				z.active = true
 				F.debugLog("Zone triggered: " .. z.name)
+				if F.notify then F.notify("zone", "Zone active: " .. z.name, THEME.Accent, 1.8) end
 				if z.posName then
 					for _, p in ipairs(state.posProfiles) do
 						if p.name == z.posName then F.walkToPos(p.pos, p, z.id) break end
@@ -3729,6 +3882,7 @@ function F.triggerAutoJoin(targetGui)
 	state.autoJoinCooldownUntil = os.clock() + 1.2
 	state.autoJoinSeenAt = 0
 	F.debugLog("Auto Join triggered (" .. settings.autoJoinMode .. ")")
+	if F.notify then F.notify("other", "Auto Join triggered!", THEME.GreenBright, 1.8) end
 	if UI.AutoJoinStatusLbl then
 		UI.AutoJoinStatusLbl.Text = "Joined spot! Watching for next prompt..."
 	end
@@ -3766,11 +3920,11 @@ function F.stepAutoJoin()
 	end
 end
 -- ============================================================================
--- PART 4 OF 4: TG Macro Layers, Delays/Amount Box, Theme/FPS, Keys & Boot
+-- PART 4 OF 4: Notification Router, TG Macro Layers, Theme/FPS, Keys & Boot
 -- ============================================================================
 
 ----------------------------------------------------------------
--- DYNAMIC-WIDTH TOAST NOTIFICATIONS (MINIMIZE KEYBIND FIX)
+-- DYNAMIC-WIDTH TOASTS & CATEGORY NOTIFICATION ROUTER
 ----------------------------------------------------------------
 function F.showToast(msg, accentCol, duration)
 	if state.unloaded or not UI.ScreenGui then return end
@@ -3851,6 +4005,15 @@ function F.showToast(msg, accentCol, duration)
 	end)
 end
 
+-- Routes toast notifications through the Settings > Notifications category toggles
+function F.notify(category, msg, accentCol, duration)
+	if category == "macro" and not settings.macroNotifications then return end
+	if category == "pos" and not settings.posNotifications then return end
+	if category == "zone" and not settings.zoneNotifications then return end
+	if category == "other" and not settings.otherNotifications then return end
+	F.showToast(msg, accentCol, duration)
+end
+
 ----------------------------------------------------------------
 -- FULL THEME & FPS OPTIMIZED APPLIER + TAB SWITCHER
 ----------------------------------------------------------------
@@ -3861,7 +4024,6 @@ function F.applyTheme()
 	UI.Surface.BackgroundColor3 = THEME.Bg
 	UI.Surface.BackgroundTransparency = fpsOpt and 0 or 0.05
 
-	-- Drop shadows, top glow, bloom & border rotation
 	if UI.ShadowOuter then UI.ShadowOuter.Visible = not fpsOpt end
 	if UI.ShadowMid then UI.ShadowMid.Visible = not fpsOpt end
 	if UI.TopGlow then
@@ -3902,7 +4064,6 @@ function F.applyTheme()
 		end
 	end
 
-	-- Sync all registered surfaces, rows, scrollbars, categories, grip dots & badges
 	for _, card in ipairs(UI.surfaceCards) do
 		if card and card.Parent then card.BackgroundColor3 = THEME.Surface end
 	end
@@ -3925,7 +4086,6 @@ function F.applyTheme()
 		end
 	end
 
-	-- Accent buttons
 	UI.SaveBtnGrad.Color = ColorSequence.new({
 		ColorSequenceKeypoint.new(0, THEME.Accent),
 		ColorSequenceKeypoint.new(1, THEME.Accent2)
@@ -3995,11 +4155,16 @@ function F.setMinimized(minState)
 				end
 			end)
 		end
-		F.showToast(
-			string.format('Hub minimized  •  Press <font color="%s">[%s]</font> to reopen', F.colorToHex(THEME.Accent), settings.toggleGuiKey.Name),
-			THEME.Accent,
-			3.4
-		)
+		-- Show minimize reminder ONLY ONCE per launch
+		if not state.hasShownMinNotify then
+			state.hasShownMinNotify = true
+			F.notify(
+				"other",
+				string.format('Hub minimized  •  Press <font color="%s">[%s]</font> to reopen', F.colorToHex(THEME.Accent), settings.toggleGuiKey.Name),
+				THEME.Accent,
+				3.4
+			)
+		end
 	else
 		UI.MainFrame.Visible = true
 		if settings.fpsOptimized then
@@ -4106,6 +4271,7 @@ UI.SaveBtn.MouseButton1Click:Connect(function()
 	F.updateRecordUI()
 	F.saveProfilesToDisk()
 	F.refreshProfilesUI()
+	F.notify("macro", "Saved macro: " .. name, THEME.GreenBright, 1.8)
 	F.debugLog("Saved macro profile: " .. name .. " (" .. tostring(#layers) .. " action layers)")
 end)
 
@@ -4141,9 +4307,7 @@ function F.stopMacro(name)
 	p.running = false
 	p.stopAfterCycle = false
 	p.runId += 1
-	if settings.macroNotifications then
-		F.showToast("Stopped macro: " .. name, THEME.Red, 1.8)
-	end
+	F.notify("macro", "Stopped macro: " .. name, THEME.Red, 1.8)
 	F.refreshProfilesUI()
 end
 
@@ -4156,6 +4320,7 @@ function F.stopAllMacros()
 		end
 	end
 	F.stopPosWalk("Stopped all")
+	F.notify("other", "Emergency Stop: halted all macros & walks", THEME.Red, 2.0)
 	F.refreshProfilesUI()
 end
 
@@ -4191,9 +4356,7 @@ function F.startMacro(name)
 	p.stopAfterCycle = false
 	p.runId += 1
 	local myRun = p.runId
-	if settings.macroNotifications then
-		F.showToast("Running macro: " .. name, THEME.GreenBright, 1.8)
-	end
+	F.notify("macro", "Running macro: " .. name, THEME.GreenBright, 1.8)
 	F.refreshProfilesUI()
 
 	task.spawn(function()
@@ -4276,7 +4439,6 @@ function F.refreshProfilesUI()
 
 		local rightCtrlW = isAmount and 216 or 184
 
-		-- Editable Macro Name
 		local nameBox = Instance.new("TextBox", card)
 		nameBox.Position = UDim2.new(0, 10, 0, 6)
 		nameBox.Size = UDim2.new(1, -(rightCtrlW + 14), 0, 18)
@@ -4345,7 +4507,6 @@ function F.refreshProfilesUI()
 			F.refreshProfilesUI()
 		end)
 
-		-- Editable Cycle Count Box when Mode == Amount
 		if isAmount then
 			local amtBox = Instance.new("TextBox", card)
 			amtBox.Position = UDim2.new(1, -55, 0, 11)
@@ -4378,11 +4539,9 @@ function F.refreshProfilesUI()
 			F.refreshProfilesUI()
 		end)
 
-		-- Expanded TG Macro-Style Action Layers + Per-Macro Key/Layer Delay Bar
 		if expanded then
 			local ly = 48
 
-			-- Row A: + POS Walk  |  + Wait (250ms)
 			local addPosBtn = F.makePillButton(card, "+ POS Walk", UDim2.new(0, 10, 0, ly), UDim2.new(0.48, -12, 0, 22), THEME.Accent)
 			addPosBtn.TextSize = 10
 			addPosBtn.TextColor3 = THEME.AccentText
@@ -4403,7 +4562,6 @@ function F.refreshProfilesUI()
 
 			ly += 28
 
-			-- Row B: Delay Between Keys / Layers (ms)
 			local delayBar = Instance.new("Frame", card)
 			delayBar.Position = UDim2.new(0, 10, 0, ly)
 			delayBar.Size = UDim2.new(1, -20, 0, 24)
@@ -4443,7 +4601,6 @@ function F.refreshProfilesUI()
 
 			ly += 30
 
-			-- Individual Action Layer Rows
 			for i, lay in ipairs(p.layers) do
 				local lRow = Instance.new("Frame", card)
 				lRow.Position = UDim2.new(0, 10, 0, ly)
@@ -4664,7 +4821,7 @@ F.addConn(S.UIS.InputBegan:Connect(function(input, gp)
 			F.stopAllMacros()
 			return
 		elseif kc == Enum.KeyCode.Backspace and state.posWalking then
-			F.stopPosWalk("Stopped (Backspace)")
+			F.stopPosWalk("Stopped (Backspace)", true)
 			return
 		end
 
@@ -4682,7 +4839,7 @@ F.addConn(S.UIS.InputBegan:Connect(function(input, gp)
 		for _, posP in ipairs(state.posProfiles) do
 			if posP.key == kc then
 				if state.posWalking and state.posActiveProfile == posP then
-					F.stopPosWalk("Stopped")
+					F.stopPosWalk("Stopped", true)
 				else
 					F.walkToPos(posP.pos, posP, nil)
 				end
@@ -4770,7 +4927,6 @@ local lastSlowTick = 0
 F.addConn(S.Run.RenderStepped:Connect(function(dt)
 	if state.unloaded then return end
 
-	-- Border & bloom rotation (disabled in FPS Optimized Mode)
 	if settings.glowingBorder and not settings.fpsOptimized and UI.MainFrame.Visible then
 		state.borderAngle = (state.borderAngle + (dt * 42)) % 360
 		UI.BorderGradient.Rotation = state.borderAngle
@@ -4779,7 +4935,6 @@ F.addConn(S.Run.RenderStepped:Connect(function(dt)
 		end
 	end
 
-	-- Throttled tick (10Hz normal, 4Hz in FPS Optimized Mode)
 	state.fpsAccum += dt
 	state.fpsFrames += 1
 	local now = os.clock()
