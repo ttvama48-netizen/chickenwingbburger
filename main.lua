@@ -1,5 +1,5 @@
 -- ============================================================================
--- CHICKEN WING BURGER HUB  |  V-1.0.3
+-- CHICKEN WING BURGER HUB  |  V-1.0.4
 -- PART 1 OF 4: Core Config, Persistence, Tooltip/Info Engine & Password Gate
 -- ============================================================================
 
@@ -56,7 +56,7 @@ end
 -- Constants & Config
 local CFG = {
 	HUB_NAME = "Chicken Wing Burger Hub",
-	CURRENT_VERSION = "V-1.0.3",
+	CURRENT_VERSION = "V-1.0.4",
 	SIDEBAR_WIDTH = 152,
 	TAB_HEIGHT = 34,
 	TAB_GAP = 6,
@@ -93,12 +93,6 @@ local CFG = {
 		floor_inside = "Floor (In)",
 		floor_anywhere = "Floor (Any)"
 	},
-	POS_TIMINGS = { "after", "during", "before" },
-	POS_TIMING_LABELS = {
-		after = "After",
-		during = "During",
-		before = "Before"
-	},
 	VK_MAP = {
 		[Enum.KeyCode.W] = 0x57,
 		[Enum.KeyCode.A] = 0x41,
@@ -133,10 +127,22 @@ local CFG = {
 -- Changelog History (with dates)
 local CHANGELOG = {
 	{
-		version = "V-1.0.3",
+		version = "V-1.0.4",
 		date = "11/28/26",
 		tag = "NEW",
 		tagColor = Color3.fromRGB(52, 222, 134),
+		notes = {
+			"Added live draft Zone corner preview visuals (beacons + connecting lines) before saving, and toggle-to-grey on C1-C4 buttons to remove and reset corners",
+			"Upgraded Macro POS Walk layers to sequential 'Walking' and 'Stopped Walking' actions (just like key DOWN/UP) running in exact top-to-bottom order",
+			"Added '+ Rec' on saved Macro cards to record and append extra keystrokes directly onto an existing preset",
+			"Fixed expanded Macro collapse bug, Escape keybind clearing bug, stuck-key release on macro stop, and Auto Join listener cleanup on unload"
+		}
+	},
+	{
+		version = "V-1.0.3",
+		date = "11/28/26",
+		tag = "PREV",
+		tagColor = Color3.fromRGB(132, 94, 247),
 		notes = {
 			"Added Notifications category in Settings (Macro, POS, Zone, and Other toggles) and made the minimize toast show only once per launch",
 			"Added per-macro Delay Between Keys / Layers (ms), editable Wait row durations, and an editable cycle count box for Amount mode",
@@ -217,6 +223,7 @@ local state = {
 	authenticated = false,
 	isRecording = false,
 	isPaused = false,
+	recordingTargetMacro = nil, -- nil = new profile buffer; string = append to existing macro
 	isMinimized = false,
 	hasShownMinNotify = false,
 	activeTab = "main",
@@ -253,6 +260,7 @@ local state = {
 	posBindTarget = nil,
 	posActiveProfile = nil,
 	posActiveZoneId = nil,
+	posActiveMacro = nil,
 	posProfiles = {},
 	posHeldKeys = {},
 	cachedHum = nil,
@@ -588,7 +596,7 @@ function F.saveProfilesToDisk()
 				x = lay.x,
 				y = lay.y,
 				posName = lay.posName,
-				timing = lay.timing or "after",
+				posAction = lay.posAction or "start",
 				waitMs = lay.waitMs or 250
 			}
 		end
@@ -627,6 +635,8 @@ function F.loadProfilesFromDisk()
 							layers[#layers + 1] = flat
 						end
 					else
+						local act = lay.posAction
+						if act ~= "start" and act ~= "stop" then act = "start" end
 						layers[#layers + 1] = {
 							kind = lay.kind or "wait",
 							enabled = (lay.enabled ~= false),
@@ -636,7 +646,7 @@ function F.loadProfilesFromDisk()
 							x = lay.x,
 							y = lay.y,
 							posName = lay.posName,
-							timing = lay.timing or "after",
+							posAction = act,
 							waitMs = math.clamp(math.floor(tonumber(lay.waitMs) or 250), 0, 600000)
 						}
 					end
@@ -665,7 +675,9 @@ function F.loadProfilesFromDisk()
 				layers = layers,
 				running = false,
 				stopAfterCycle = false,
-				runId = 0
+				runId = 0,
+				heldKeys = {},
+				heldMouse = {}
 			}
 		end
 	end
@@ -1263,6 +1275,7 @@ function F.showPasswordGate(onUnlock)
 	end)
 end
 -- ============================================================================
+-- CHICKEN WING BURGER HUB  |  V-1.0.4
 -- PART 2 OF 4: Shell, Scrollable Sidebar, Macros, POS, Zones & Auto Join Pages
 -- ============================================================================
 
@@ -2029,7 +2042,7 @@ do
 	)
 	UI.ZoneMasterVisBtn.TextSize = 10
 	UI.ZoneMasterVisBtn.TextColor3 = settings.zoneVisualsMaster and THEME.AccentText or THEME.SubText
-	F.attachInfoBadge(UI.ZoneMasterVisBtn, "Master toggle for glowing client-side 4-corner floor outlines.", -14, -4)
+	F.attachInfoBadge(UI.ZoneMasterVisBtn, "Master toggle for glowing client-side floor outlines (including live draft corner previews).", -14, -4)
 
 	UI.ZoneNameBox = regSurface(Instance.new("TextBox", zCreate))
 	UI.ZoneNameBox.Position = UDim2.new(0, 0, 0, 24)
@@ -2063,7 +2076,7 @@ do
 		cBtn.TextSize = 10
 		UI.zoneCornerBtns[i] = cBtn
 	end
-	F.attachInfoBadge(cRow, "Stand at each corner of your area and click Set C1 to C4. Detection is 2D (X, Z) and ignores height.", -14, -4)
+	F.attachInfoBadge(cRow, "Click Set C1-C4 to place corners with live floor preview. Click a green corner again to clear it back to grey, then click again to set a new spot.", -14, -4)
 
 	UI.ZoneMacroLinkBtn = regSurface(F.makePillButton(zCreate, "Macro: None", UDim2.new(0, 0, 0, 92), UDim2.new(0.5, -3, 0, 26), THEME.Surface))
 	UI.ZoneMacroLinkBtn.TextSize = 10
@@ -2260,7 +2273,8 @@ do
 	UI.AutoJoinStatusLbl.TextXAlignment = Enum.TextXAlignment.Left
 end
 -- ============================================================================
--- PART 3 OF 4: News (Dates), Theme (HSV), Settings (+Notifs), Resize & Engines
+-- CHICKEN WING BURGER HUB  |  V-1.0.4
+-- PART 3 OF 4: News (Dates), Theme (HSV), Settings, Resize, POS, Zones & Join
 -- ============================================================================
 
 local function regSurface3(obj)
@@ -2284,7 +2298,7 @@ end
 do
 	local vp = UI.Viewport
 
-	-- ================= PAGE 5: NEWS / CHANGELOG (WITH BOTTOM-LEFT DATES) =================
+	-- ================= PAGE 5: NEWS / CHANGELOG (BOTTOM-LEFT DATES) =================
 	local newsPage = Instance.new("Frame", vp)
 	newsPage.Size = UDim2.new(1, 0, 1, 0)
 	newsPage.BackgroundTransparency = 1
@@ -2355,7 +2369,6 @@ do
 			ly += lh + 2
 		end
 
-		-- Bottom-Left Release Date
 		if entry.date and entry.date ~= "" then
 			local dateLbl = Instance.new("TextLabel", card)
 			dateLbl.Position = UDim2.new(0, 14, 1, -20)
@@ -2590,6 +2603,11 @@ do
 			end
 		end
 	end))
+	F.addConn(S.UIS.WindowFocusReleased:Connect(function()
+		state.draggingSV = false
+		state.draggingHue = false
+		state.isResizing = false
+	end))
 
 	for i, hex in ipairs(CFG.QUICK_PRESETS) do
 		local c = F.parseHexColor(hex) or THEME.Accent
@@ -2741,7 +2759,7 @@ do
 
 	-- CATEGORY 3: NOTIFICATIONS
 	addCategory("Notifications")
-	local rNotifMacro = addSetRow("Macro Notifications", "Shows toast alerts when macros start or stop.", -76)
+	local rNotifMacro = addSetRow("Macro Notifications", "Shows toast alerts when macros start, stop, save, or append.", -76)
 	F.makeToggleSwitch(rNotifMacro, settings.macroNotifications, function(v)
 		settings.macroNotifications = v
 		F.saveSettingsToDisk()
@@ -3056,7 +3074,6 @@ local function extractRigParts(model)
 end
 
 function F.getCharParts()
-	-- 1. Fast path: cached root is still alive inside workspace
 	if state.cachedRoot and state.cachedRoot:IsDescendantOf(workspace) then
 		if not state.cachedHum or not state.cachedHum:IsDescendantOf(workspace) then
 			local parent = state.cachedRoot.Parent
@@ -3068,14 +3085,12 @@ function F.getCharParts()
 	state.cachedRoot = nil
 	state.cachedHum = nil
 
-	-- 2. Standard player.Character
 	local r, h = extractRigParts(player.Character)
 	if r then
 		state.cachedRoot, state.cachedHum = r, h
 		return r, h
 	end
 
-	-- 3. Active CameraSubject (works in custom-rig games where player.Character is nil)
 	local cam = workspace.CurrentCamera
 	local subj = cam and cam.CameraSubject
 	if subj then
@@ -3093,7 +3108,6 @@ function F.getCharParts()
 		end
 	end
 
-	-- 4. Direct workspace & common character container lookup
 	local containers = {
 		workspace,
 		workspace:FindFirstChild("Players"),
@@ -3114,7 +3128,6 @@ function F.getCharParts()
 		end
 	end
 
-	-- 5. Throttled workspace fallback scan (max once per 1.5s)
 	local now = os.clock()
 	if (now - (state.lastCharScan or 0)) >= 1.5 then
 		state.lastCharScan = now
@@ -3132,7 +3145,7 @@ function F.getCharParts()
 end
 
 ----------------------------------------------------------------
--- POS CALCULATOR ENGINE
+-- POS CALCULATOR ENGINE (SUPPORTS NON-BLOCKING MACRO WALKING)
 ----------------------------------------------------------------
 function F.parseVector3(str)
 	if type(str) ~= "string" then return nil end
@@ -3157,6 +3170,7 @@ function F.stopPosWalk(reason, notifyUser)
 	state.posWalking = false
 	state.posActiveProfile = nil
 	state.posActiveZoneId = nil
+	state.posActiveMacro = nil
 	F.releaseAllPosKeys()
 	local _, hum = F.getCharParts()
 	if hum and hum.Parent then
@@ -3175,7 +3189,7 @@ function F.stopPosWalk(reason, notifyUser)
 	if F.refreshPosList then F.refreshPosList() end
 end
 
-function F.walkToPos(targetVec, profileRef, zoneId)
+function F.walkToPos(targetVec, profileRef, zoneId, macroName)
 	if not targetVec then
 		F.setPosStatus("Invalid target coordinates")
 		return false
@@ -3193,13 +3207,14 @@ function F.walkToPos(targetVec, profileRef, zoneId)
 	state.posWalking = true
 	state.posActiveProfile = profileRef
 	state.posActiveZoneId = zoneId
+	state.posActiveMacro = macroName
 
 	if UI.PosWalkBtn then
 		UI.PosWalkBtn.Text = "Stop Walking"
 		UI.PosWalkBtn.BackgroundColor3 = THEME.Red
 	end
 	F.setPosStatus(string.format("Walking via %s...", CFG.POS_METHODS[state.posWalkMode]))
-	if F.notify then
+	if not macroName and F.notify then
 		local targetName = (profileRef and profileRef.name) or "Target"
 		F.notify("pos", "Walking to " .. targetName, THEME.GreenBright, 1.8)
 	end
@@ -3268,7 +3283,7 @@ function F.walkToPos(targetVec, profileRef, zoneId)
 		end
 
 		if state.posWalkId == myId then
-			F.stopPosWalk("Arrived at destination", true)
+			F.stopPosWalk("Arrived at destination", not macroName)
 		end
 	end)
 	return true
@@ -3353,7 +3368,7 @@ function F.refreshPosList()
 			(state.posBindTarget == prof) and THEME.Orange or THEME.PillIdle
 		)
 		keyBtn.TextSize = 10
-		F.attachDelayedTooltip(keyBtn, "Bind a hotkey to walk to this POS spot.")
+		F.attachDelayedTooltip(keyBtn, "Bind a hotkey to walk to this POS spot. Press Esc to clear.")
 		keyBtn.MouseButton1Click:Connect(function()
 			state.posBindTarget = prof
 			F.refreshPosList()
@@ -3372,7 +3387,7 @@ function F.refreshPosList()
 				F.stopPosWalk("Stopped", true)
 			else
 				UI.PosTargetBox.Text = prof.text
-				F.walkToPos(prof.pos, prof, nil)
+				F.walkToPos(prof.pos, prof, nil, nil)
 			end
 		end)
 
@@ -3417,7 +3432,7 @@ UI.PosWalkBtn.MouseButton1Click:Connect(function()
 	else
 		local v = F.parseVector3(UI.PosTargetBox.Text)
 		if v then
-			F.walkToPos(v, nil, nil)
+			F.walkToPos(v, nil, nil, nil)
 		else
 			F.setPosStatus("Enter valid X, Y, Z first")
 		end
@@ -3455,7 +3470,7 @@ UI.PosSaveBtn.MouseButton1Click:Connect(function()
 end)
 
 ----------------------------------------------------------------
--- ZONES ENGINE (2D X/Z POLYGON, VISUALS, DUAL LINKS)
+-- ZONES ENGINE (LIVE DRAFT CORNER VISUALS + TOGGLE-TO-GREY C1-C4)
 ----------------------------------------------------------------
 function F.pointInQuad2D(px, pz, corners)
 	local inside = false
@@ -3487,7 +3502,7 @@ function F.rebuildZoneVisuals()
 	if not settings.zoneVisualsMaster then return end
 	local folder = F.ensureZoneVisualFolder()
 
-	local function drawEdge(a, b, col)
+	local function drawEdge(a, b, col, transparency)
 		local dist = (b - a).Magnitude
 		if dist < 0.05 then return end
 		local p = Instance.new("Part")
@@ -3497,21 +3512,69 @@ function F.rebuildZoneVisuals()
 		p.CanTouch = false
 		p.Material = Enum.Material.Neon
 		p.Color = col
-		p.Transparency = 0.25
+		p.Transparency = transparency or 0.25
 		p.Size = Vector3.new(0.18, 0.12, dist)
 		p.CFrame = CFrame.lookAt((a + b) * 0.5, b)
 		p.Parent = folder
 	end
 
+	local function drawDraftMarker(pos, labelText)
+		local post = Instance.new("Part")
+		post.Anchored = true
+		post.CanCollide = false
+		post.CanQuery = false
+		post.CanTouch = false
+		post.Material = Enum.Material.Neon
+		post.Color = THEME.Orange
+		post.Transparency = 0.15
+		post.Size = Vector3.new(0.45, 1.4, 0.45)
+		post.CFrame = CFrame.new(pos + Vector3.new(0, 0.7, 0))
+		post.Parent = folder
+
+		local bb = Instance.new("BillboardGui", post)
+		bb.Size = UDim2.new(0, 38, 0, 20)
+		bb.StudsOffset = Vector3.new(0, 1.4, 0)
+		bb.AlwaysOnTop = true
+
+		local lbl = Instance.new("TextLabel", bb)
+		lbl.Size = UDim2.new(1, 0, 1, 0)
+		lbl.BackgroundColor3 = Color3.fromRGB(16, 18, 26)
+		lbl.BackgroundTransparency = 0.2
+		lbl.Text = labelText
+		lbl.TextColor3 = THEME.Orange
+		lbl.Font = Enum.Font.GothamBlack
+		lbl.TextSize = 11
+		lbl.BorderSizePixel = 0
+		F.addCorner(lbl, UDim.new(1, 0))
+	end
+
+	-- 1. Render saved zones
 	for _, z in ipairs(state.zones) do
 		if z.showVisual then
 			local col = z.active and THEME.GreenBright or (z.armed and THEME.Accent or THEME.SubText)
 			for i = 1, 4 do
-				drawEdge(z.corners[i], z.corners[(i % 4) + 1], col)
+				drawEdge(z.corners[i], z.corners[(i % 4) + 1], col, 0.25)
 			end
 		end
 	end
+
+	-- 2. Render live draft corners & connecting lines BEFORE saving
+	local dc = state.zoneDraftCorners
+	for i = 1, 4 do
+		if dc[i] then
+			drawDraftMarker(dc[i], "C" .. tostring(i))
+		end
+	end
+	for i = 1, 4 do
+		local a = dc[i]
+		local b = dc[(i % 4) + 1]
+		if a and b then
+			drawEdge(a, b, THEME.Orange, 0.18)
+		end
+	end
 end
+
+local CORNER_GREY = Color3.fromRGB(76, 80, 94)
 
 function F.updateZoneDraftUI()
 	local count = 0
@@ -3519,9 +3582,11 @@ function F.updateZoneDraftUI()
 		if state.zoneDraftCorners[i] then
 			count += 1
 			UI.zoneCornerBtns[i].BackgroundColor3 = THEME.Green
+			UI.zoneCornerBtns[i].TextColor3 = THEME.Text
 			UI.zoneCornerBtns[i].Text = "C" .. tostring(i) .. " ✓"
 		else
-			UI.zoneCornerBtns[i].BackgroundColor3 = THEME.Card
+			UI.zoneCornerBtns[i].BackgroundColor3 = CORNER_GREY
+			UI.zoneCornerBtns[i].TextColor3 = THEME.Text
 			UI.zoneCornerBtns[i].Text = "Set C" .. tostring(i)
 		end
 	end
@@ -3530,13 +3595,23 @@ function F.updateZoneDraftUI()
 	UI.ZonePosLinkBtn.Text = "POS: " .. (state.zoneDraftPos or "None")
 end
 
+-- Click once to set corner (green + live preview); click again to remove (grey); click again to re-set
 for i = 1, 4 do
 	UI.zoneCornerBtns[i].MouseButton1Click:Connect(function()
-		local root = F.getCharParts()
-		if root then
-			state.zoneDraftCorners[i] = root.Position - Vector3.new(0, 2.8, 0)
+		if state.zoneDraftCorners[i] then
+			state.zoneDraftCorners[i] = nil
 			F.updateZoneDraftUI()
-			F.debugLog(string.format("Set Zone C%d at %.1f, %.1f, %.1f", i, root.Position.X, root.Position.Y, root.Position.Z))
+			F.rebuildZoneVisuals()
+			F.debugLog("Cleared draft Zone C" .. tostring(i))
+			return
+		end
+		local root, hum = F.getCharParts()
+		if root then
+			local drop = (hum and hum.HipHeight and hum.HipHeight > 0) and (hum.HipHeight + 1.0) or 2.8
+			state.zoneDraftCorners[i] = root.Position - Vector3.new(0, drop, 0)
+			F.updateZoneDraftUI()
+			F.rebuildZoneVisuals()
+			F.debugLog(string.format("Set draft Zone C%d at %.1f, %.1f, %.1f", i, root.Position.X, root.Position.Y, root.Position.Z))
 		elseif F.notify then
 			F.notify("zone", "Character not found — wait until spawned", THEME.Red, 2.2)
 		end
@@ -3549,6 +3624,7 @@ UI.ZoneClearBtn.MouseButton1Click:Connect(function()
 	state.zoneDraftPos = nil
 	UI.ZoneNameBox.Text = ""
 	F.updateZoneDraftUI()
+	F.rebuildZoneVisuals()
 end)
 
 UI.ZoneMasterVisBtn.MouseButton1Click:Connect(function()
@@ -3737,7 +3813,7 @@ function F.stepZones()
 				if F.notify then F.notify("zone", "Zone active: " .. z.name, THEME.Accent, 1.8) end
 				if z.posName then
 					for _, p in ipairs(state.posProfiles) do
-						if p.name == z.posName then F.walkToPos(p.pos, p, z.id) break end
+						if p.name == z.posName then F.walkToPos(p.pos, p, z.id, nil) break end
 					end
 				end
 				if z.macroName and state.profiles[z.macroName] and F.startMacro then
@@ -3761,7 +3837,7 @@ function F.stepZones()
 end
 
 ----------------------------------------------------------------
--- LAG-FREE EVENT-DRIVEN AUTO JOIN ENGINE (ZERO FPS DROP)
+-- LAG-FREE & LEAK-FREE EVENT-DRIVEN AUTO JOIN ENGINE
 ----------------------------------------------------------------
 UI.AutoJoinDelayBox.FocusLost:Connect(function()
 	local v = tonumber(UI.AutoJoinDelayBox.Text)
@@ -3784,6 +3860,16 @@ UI.AutoJoinKeyBtn.MouseButton1Click:Connect(function()
 	UI.AutoJoinKeyBtn.BackgroundColor3 = THEME.Orange
 end)
 
+local autoJoinTextConns = {}
+
+function F.cleanupAutoJoinConns()
+	for obj, conn in pairs(autoJoinTextConns) do
+		pcall(function() conn:Disconnect() end)
+		autoJoinTextConns[obj] = nil
+	end
+	table.clear(state.autoJoinCache)
+end
+
 local function isSpotText(txt)
 	if type(txt) ~= "string" or #txt == 0 or #txt > 64 then return false end
 	local low = string.lower(txt)
@@ -3792,10 +3878,11 @@ end
 
 local function watchCandidateGui(obj)
 	if not (obj:IsA("TextLabel") or obj:IsA("TextButton")) then return end
+	if autoJoinTextConns[obj] then return end
 	if isSpotText(obj.Text) then
 		state.autoJoinCache[obj] = true
 	end
-	obj:GetPropertyChangedSignal("Text"):Connect(function()
+	autoJoinTextConns[obj] = obj:GetPropertyChangedSignal("Text"):Connect(function()
 		if state.unloaded then return end
 		if isSpotText(obj.Text) then
 			state.autoJoinCache[obj] = true
@@ -3824,6 +3911,11 @@ function F.ensureAutoJoinCache()
 	end))
 	F.addConn(playerGui.DescendantRemoving:Connect(function(desc)
 		state.autoJoinCache[desc] = nil
+		local conn = autoJoinTextConns[desc]
+		if conn then
+			pcall(function() conn:Disconnect() end)
+			autoJoinTextConns[desc] = nil
+		end
 	end))
 end
 
@@ -3920,6 +4012,7 @@ function F.stepAutoJoin()
 	end
 end
 -- ============================================================================
+-- CHICKEN WING BURGER HUB  |  V-1.0.4
 -- PART 4 OF 4: Notification Router, TG Macro Layers, Theme/FPS, Keys & Boot
 -- ============================================================================
 
@@ -4155,7 +4248,6 @@ function F.setMinimized(minState)
 				end
 			end)
 		end
-		-- Show minimize reminder ONLY ONCE per launch
 		if not state.hasShownMinNotify then
 			state.hasShownMinNotify = true
 			F.notify(
@@ -4181,11 +4273,16 @@ UI.MinBtn.MouseButton1Click:Connect(function()
 end)
 
 ----------------------------------------------------------------
--- MACRO RECORDING, PLAYBACK, AMOUNT BOX & LAYER DELAYS
+-- MACRO RECORDING (NEW + APPEND TO PRESET), PLAYBACK & LAYERS
 ----------------------------------------------------------------
 function F.updateRecordUI()
+	local target = state.recordingTargetMacro
 	if state.isRecording then
-		UI.RecordBtnLabel.Text = state.isPaused and "■  Stop (Paused)" or "■  Stop Recording"
+		if target then
+			UI.RecordBtnLabel.Text = state.isPaused and "■  Append (Paused)" or "■  Stop & Append"
+		else
+			UI.RecordBtnLabel.Text = state.isPaused and "■  Stop (Paused)" or "■  Stop Recording"
+		end
 		UI.RecordBtn.BackgroundColor3 = THEME.RedDark
 		UI.StatusDot.BackgroundColor3 = state.isPaused and THEME.Orange or THEME.Red
 		UI.StatusHalo.BackgroundColor3 = state.isPaused and THEME.Orange or THEME.Red
@@ -4205,30 +4302,75 @@ function F.updateRecordUI()
 			if not state.isRecording then UI.PauseBtn.Visible = false end
 		end)
 	end
-	UI.StatusLabel.Text = string.format(
-		"%s  •  %d events buffered",
-		state.isRecording and (state.isPaused and "Paused" or "Recording") or "Idle",
-		#state.pendingEvents
-	)
+
+	local modeStr
+	if state.isRecording then
+		if target then
+			modeStr = (state.isPaused and "Paused append: " or "Appending to ") .. target
+		else
+			modeStr = state.isPaused and "Paused" or "Recording"
+		end
+	else
+		modeStr = "Idle"
+	end
+	UI.StatusLabel.Text = string.format("%s  •  %d events buffered", modeStr, #state.pendingEvents)
+end
+
+function F.stopRecording()
+	if not state.isRecording then return end
+	local target = state.recordingTargetMacro
+	state.isRecording = false
+	state.isPaused = false
+	state.recordingTargetMacro = nil
+	table.clear(state.recordedHeldKeys)
+	table.clear(state.recordedHeldMouse)
+
+	if target and state.profiles[target] then
+		local newLayers = F.eventsToActionLayers(state.pendingEvents)
+		local p = state.profiles[target]
+		p.layers = p.layers or {}
+		for _, lay in ipairs(newLayers) do
+			p.layers[#p.layers + 1] = lay
+		end
+		table.clear(state.pendingEvents)
+		F.saveProfilesToDisk()
+		F.refreshProfilesUI()
+		F.notify("macro", string.format("Appended %d layers to %s", #newLayers, target), THEME.GreenBright, 2.0)
+		F.debugLog(string.format("Appended %d layers to macro '%s'", #newLayers, target))
+	else
+		F.debugLog("Stopped recording (" .. tostring(#state.pendingEvents) .. " events)")
+		if F.refreshProfilesUI then F.refreshProfilesUI() end
+	end
+	F.updateRecordUI()
+end
+
+function F.startRecording(targetMacroName)
+	if state.isRecording then
+		F.stopRecording()
+	end
+	table.clear(state.pendingEvents)
+	table.clear(state.recordedHeldKeys)
+	table.clear(state.recordedHeldMouse)
+	state.recordingTargetMacro = targetMacroName
+	state.isRecording = true
+	state.isPaused = false
+	state.lastEventTime = os.clock()
+	if targetMacroName then
+		F.debugLog("Recording additional keystrokes for macro: " .. targetMacroName)
+		F.notify("macro", "Recording onto '" .. targetMacroName .. "' — stop to append", THEME.Orange, 2.2)
+	else
+		F.debugLog("Started recording new macro")
+	end
+	F.updateRecordUI()
+	if F.refreshProfilesUI then F.refreshProfilesUI() end
 end
 
 function F.toggleRecording()
 	if state.isRecording then
-		state.isRecording = false
-		state.isPaused = false
-		table.clear(state.recordedHeldKeys)
-		table.clear(state.recordedHeldMouse)
-		F.debugLog("Stopped recording (" .. tostring(#state.pendingEvents) .. " events)")
+		F.stopRecording()
 	else
-		table.clear(state.pendingEvents)
-		table.clear(state.recordedHeldKeys)
-		table.clear(state.recordedHeldMouse)
-		state.isRecording = true
-		state.isPaused = false
-		state.lastEventTime = os.clock()
-		F.debugLog("Started recording macro")
+		F.startRecording(nil)
 	end
-	F.updateRecordUI()
 end
 
 UI.RecordBtn.MouseButton1Click:Connect(F.toggleRecording)
@@ -4246,7 +4388,11 @@ UI.BindBtn.MouseButton1Click:Connect(function()
 end)
 
 UI.SaveBtn.MouseButton1Click:Connect(function()
-	if state.isRecording then F.toggleRecording() end
+	if state.isRecording then
+		local wasAppend = (state.recordingTargetMacro ~= nil)
+		F.stopRecording()
+		if wasAppend then return end
+	end
 	local name = string.match(UI.NameBox.Text, "^%s*(.-)%s*$") or ""
 	if name == "" then
 		local count = 1
@@ -4264,7 +4410,9 @@ UI.SaveBtn.MouseButton1Click:Connect(function()
 		layers = layers,
 		running = false,
 		stopAfterCycle = false,
-		runId = 0
+		runId = 0,
+		heldKeys = {},
+		heldMouse = {}
 	}
 	UI.NameBox.Text = ""
 	table.clear(state.pendingEvents)
@@ -4284,6 +4432,8 @@ function F.renameMacroProfile(oldName, newName)
 	state.profiles[clean] = data
 	state.profiles[oldName] = nil
 	if state.expandedMacroName == oldName then state.expandedMacroName = clean end
+	if state.recordingTargetMacro == oldName then state.recordingTargetMacro = clean end
+	if state.posActiveMacro == oldName then state.posActiveMacro = clean end
 
 	for _, z in ipairs(state.zones) do
 		if z.macroName == oldName then z.macroName = clean end
@@ -4301,22 +4451,49 @@ function F.renameMacroProfile(oldName, newName)
 	return true
 end
 
+function F.releaseMacroHeldInputs(p)
+	if not p then return end
+	local vim = F.getVIM()
+	if vim then
+		if p.heldKeys then
+			for kc in pairs(p.heldKeys) do
+				pcall(function() vim:SendKeyEvent(false, kc, false, game) end)
+				p.heldKeys[kc] = nil
+			end
+		end
+		if p.heldMouse then
+			for btn, coords in pairs(p.heldMouse) do
+				pcall(function() vim:SendMouseButtonEvent(coords[1], coords[2], btn, false, game, 0) end)
+				p.heldMouse[btn] = nil
+			end
+		end
+	end
+end
+
 function F.stopMacro(name)
 	local p = state.profiles[name]
 	if not p then return end
+	local wasRunning = p.running
 	p.running = false
 	p.stopAfterCycle = false
 	p.runId += 1
-	F.notify("macro", "Stopped macro: " .. name, THEME.Red, 1.8)
+	F.releaseMacroHeldInputs(p)
+	if state.posActiveMacro == name then
+		F.stopPosWalk("Stopped with macro")
+	end
+	if wasRunning then
+		F.notify("macro", "Stopped macro: " .. name, THEME.Red, 1.8)
+	end
 	F.refreshProfilesUI()
 end
 
 function F.stopAllMacros()
-	for _, p in pairs(state.profiles) do
+	for name, p in pairs(state.profiles) do
 		if p.running then
 			p.running = false
 			p.stopAfterCycle = false
 			p.runId += 1
+			F.releaseMacroHeldInputs(p)
 		end
 	end
 	F.stopPosWalk("Stopped all")
@@ -4324,26 +4501,47 @@ function F.stopAllMacros()
 	F.refreshProfilesUI()
 end
 
-function F.executeActionLayer(lay, vim)
+-- Sequential action execution: keys (DOWN/UP), clicks (DOWN/UP), waits, and POS (Walking / Stopped Walking)
+function F.executeActionLayer(lay, vim, macroName, profileRef)
 	if not lay or lay.enabled == false then return end
 	if lay.kind == "wait" then
 		local sec = (tonumber(lay.waitMs) or 0) / 1000
 		if sec > 0 then task.wait(sec) end
 	elseif lay.kind == "key" and lay.keyCode and vim then
-		pcall(function() vim:SendKeyEvent(lay.isDown == true, lay.keyCode, false, game) end)
+		local isDown = (lay.isDown == true)
+		pcall(function() vim:SendKeyEvent(isDown, lay.keyCode, false, game) end)
+		if profileRef and profileRef.heldKeys then
+			if isDown then
+				profileRef.heldKeys[lay.keyCode] = true
+			else
+				profileRef.heldKeys[lay.keyCode] = nil
+			end
+		end
 	elseif lay.kind == "mouse" and vim then
-		pcall(function() vim:SendMouseButtonEvent(lay.x or 0, lay.y or 0, lay.button or 0, lay.isDown == true, game, 0) end)
-	elseif lay.kind == "pos" and lay.posName then
-		for _, posP in ipairs(state.posProfiles) do
-			if posP.name == lay.posName then
-				F.walkToPos(posP.pos, posP, nil)
-				if lay.timing ~= "during" then
-					local t0 = os.clock()
-					while state.posWalking and (os.clock() - t0) < 12 do
-						task.wait(0.05)
-					end
+		local isDown = (lay.isDown == true)
+		local btn = lay.button or 0
+		local x, y = lay.x or 0, lay.y or 0
+		pcall(function() vim:SendMouseButtonEvent(x, y, btn, isDown, game, 0) end)
+		if profileRef and profileRef.heldMouse then
+			if isDown then
+				profileRef.heldMouse[btn] = { x, y }
+			else
+				profileRef.heldMouse[btn] = nil
+			end
+		end
+	elseif lay.kind == "pos" then
+		local act = lay.posAction or "start"
+		if act == "stop" then
+			if state.posWalking then
+				F.stopPosWalk("Stopped walking (macro step)")
+			end
+		elseif lay.posName then
+			for _, posP in ipairs(state.posProfiles) do
+				if posP.name == lay.posName then
+					-- Non-blocking start so keys/waits can run while walking until a "Stopped Walking" step or arrival
+					F.walkToPos(posP.pos, posP, nil, macroName)
+					break
 				end
-				break
 			end
 		end
 	end
@@ -4352,6 +4550,8 @@ end
 function F.startMacro(name)
 	local p = state.profiles[name]
 	if not p or p.running then return end
+	p.heldKeys = p.heldKeys or {}
+	p.heldMouse = p.heldMouse or {}
 	p.running = true
 	p.stopAfterCycle = false
 	p.runId += 1
@@ -4366,24 +4566,13 @@ function F.startMacro(name)
 			cycles += 1
 			local extraLayerDelay = math.max(0, (tonumber(p.layerDelayMs) or 0) / 1000)
 
-			local function runStep(lay)
-				F.executeActionLayer(lay, vim)
+			-- Execute every layer strictly in top-to-bottom order
+			for _, lay in ipairs(p.layers or {}) do
+				if state.unloaded or not p.running or p.runId ~= myRun then break end
+				F.executeActionLayer(lay, vim, name, p)
 				if extraLayerDelay > 0 and lay.kind ~= "wait" and p.running and p.runId == myRun then
 					task.wait(extraLayerDelay)
 				end
-			end
-
-			for _, lay in ipairs(p.layers or {}) do
-				if state.unloaded or not p.running or p.runId ~= myRun then break end
-				if lay.kind == "pos" and lay.timing == "before" then runStep(lay) end
-			end
-			for _, lay in ipairs(p.layers or {}) do
-				if state.unloaded or not p.running or p.runId ~= myRun then break end
-				if not (lay.kind == "pos" and (lay.timing == "before" or lay.timing == "after")) then runStep(lay) end
-			end
-			for _, lay in ipairs(p.layers or {}) do
-				if state.unloaded or not p.running or p.runId ~= myRun then break end
-				if lay.kind == "pos" and lay.timing == "after" then runStep(lay) end
 			end
 
 			if p.stopAfterCycle or p.mode == "single" or (p.mode == "amount" and cycles >= math.max(1, tonumber(p.repeatCount) or 1)) then
@@ -4395,6 +4584,10 @@ function F.startMacro(name)
 		if p.runId == myRun then
 			p.running = false
 			p.stopAfterCycle = false
+			F.releaseMacroHeldInputs(p)
+			if state.posActiveMacro == name then
+				F.stopPosWalk("Macro finished")
+			end
 			F.refreshProfilesUI()
 		end
 	end)
@@ -4427,6 +4620,7 @@ function F.refreshProfilesUI()
 		local p = state.profiles[name]
 		local expanded = (state.expandedMacroName == name)
 		local isAmount = (p.mode == "amount")
+		local isAppendingHere = (state.isRecording and state.recordingTargetMacro == name)
 		local layerCount = #(p.layers or {})
 		local cardH = expanded and (108 + math.max(1, layerCount) * 30 + 10) or 46
 
@@ -4463,10 +4657,15 @@ function F.refreshProfilesUI()
 		sub.Font = Enum.Font.GothamMedium
 		sub.TextSize = 10
 
+		-- FIXED expand / collapse toggle (no Lua `and nil or` bug)
 		local expBtn = F.makePillButton(card, expanded and "▲" or "▼", UDim2.new(1, -rightCtrlW, 0, 11), UDim2.new(0, 24, 0, 24), THEME.PillIdle)
 		expBtn.TextSize = 10
 		expBtn.MouseButton1Click:Connect(function()
-			state.expandedMacroName = expanded and nil or name
+			if state.expandedMacroName == name then
+				state.expandedMacroName = nil
+			else
+				state.expandedMacroName = name
+			end
 			F.refreshProfilesUI()
 		end)
 
@@ -4532,6 +4731,13 @@ function F.refreshProfilesUI()
 		local delBtn = F.makePillButton(card, "×", UDim2.new(1, -24, 0, 11), UDim2.new(0, 20, 0, 24), THEME.Red)
 		delBtn.TextSize = 12
 		delBtn.MouseButton1Click:Connect(function()
+			if state.recordingTargetMacro == name then
+				state.recordingTargetMacro = nil
+				state.isRecording = false
+				state.isPaused = false
+				table.clear(state.pendingEvents)
+				F.updateRecordUI()
+			end
 			F.stopMacro(name)
 			state.profiles[name] = nil
 			if state.expandedMacroName == name then state.expandedMacroName = nil end
@@ -4542,17 +4748,35 @@ function F.refreshProfilesUI()
 		if expanded then
 			local ly = 48
 
-			local addPosBtn = F.makePillButton(card, "+ POS Walk", UDim2.new(0, 10, 0, ly), UDim2.new(0.48, -12, 0, 22), THEME.Accent)
+			-- Row A: + Rec (Append Keystrokes) | + POS Walk | + Wait
+			local recMoreBtn = F.makePillButton(
+				card,
+				isAppendingHere and "■ Stop Rec" or "● + Rec",
+				UDim2.new(0, 10, 0, ly),
+				UDim2.new(0.32, -8, 0, 22),
+				isAppendingHere and THEME.Orange or THEME.Red
+			)
+			recMoreBtn.TextSize = 10
+			F.attachDelayedTooltip(recMoreBtn, "Records additional keystrokes/clicks and appends them to the end of this macro.")
+			recMoreBtn.MouseButton1Click:Connect(function()
+				if state.isRecording and state.recordingTargetMacro == name then
+					F.stopRecording()
+				else
+					F.startRecording(name)
+				end
+			end)
+
+			local addPosBtn = F.makePillButton(card, "+ POS Walk", UDim2.new(0.32, 5, 0, ly), UDim2.new(0.34, -8, 0, 22), THEME.Accent)
 			addPosBtn.TextSize = 10
 			addPosBtn.TextColor3 = THEME.AccentText
 			addPosBtn.MouseButton1Click:Connect(function()
 				local firstPos = state.posProfiles[1] and state.posProfiles[1].name or nil
-				p.layers[#p.layers + 1] = { kind = "pos", enabled = true, posName = firstPos, timing = "after" }
+				p.layers[#p.layers + 1] = { kind = "pos", enabled = true, posName = firstPos, posAction = "start" }
 				F.saveProfilesToDisk()
 				F.refreshProfilesUI()
 			end)
 
-			local addWaitBtn = F.makePillButton(card, "+ Wait (250ms)", UDim2.new(0.5, 2, 0, ly), UDim2.new(0.5, -12, 0, 22), THEME.PillIdle)
+			local addWaitBtn = F.makePillButton(card, "+ Wait", UDim2.new(0.66, 0, 0, ly), UDim2.new(0.34, -10, 0, 22), THEME.PillIdle)
 			addWaitBtn.TextSize = 10
 			addWaitBtn.MouseButton1Click:Connect(function()
 				p.layers[#p.layers + 1] = { kind = "wait", enabled = true, waitMs = 250 }
@@ -4562,6 +4786,7 @@ function F.refreshProfilesUI()
 
 			ly += 28
 
+			-- Row B: Delay Between Keys / Layers (ms)
 			local delayBar = Instance.new("Frame", card)
 			delayBar.Position = UDim2.new(0, 10, 0, ly)
 			delayBar.Size = UDim2.new(1, -20, 0, 24)
@@ -4601,6 +4826,7 @@ function F.refreshProfilesUI()
 
 			ly += 30
 
+			-- Individual Sequential Action Layers
 			for i, lay in ipairs(p.layers) do
 				local lRow = Instance.new("Frame", card)
 				lRow.Position = UDim2.new(0, 10, 0, ly)
@@ -4610,42 +4836,59 @@ function F.refreshProfilesUI()
 				F.addCorner(lRow, UDim.new(0, 7))
 
 				if lay.kind == "pos" then
-					local hasRealSpot = (lay.posName ~= nil and lay.posName ~= "")
-					local spotBtn = F.makePillButton(
+					local isStop = (lay.posAction == "stop")
+
+					-- Action Toggle: "Walking" (Green) <-> "Stopped Walking" (Red)
+					local actBtn = F.makePillButton(
 						lRow,
-						"Spot: " .. (lay.posName or "None"),
+						isStop and "Stopped Walking" or "Walking",
 						UDim2.new(0, 4, 0.5, -10),
-						UDim2.new(0.46, -34, 0, 20),
-						hasRealSpot and THEME.Accent or THEME.PillIdle
+						UDim2.new(0, isStop and 106 or 66, 0, 20),
+						isStop and THEME.Red or THEME.Green
 					)
-					spotBtn.TextSize = 9
-					spotBtn.TextColor3 = hasRealSpot and THEME.AccentText or THEME.SubText
-					spotBtn.MouseButton1Click:Connect(function()
-						if #state.posProfiles == 0 then lay.posName = nil else
-							local ci = 0
-							for pi, pp in ipairs(state.posProfiles) do if pp.name == lay.posName then ci = pi break end end
-							local nxt = state.posProfiles[ci + 1]
-							lay.posName = nxt and nxt.name or nil
-						end
+					actBtn.TextSize = 9
+					F.attachDelayedTooltip(actBtn, "Click to toggle between Walking (starts moving to Spot) and Stopped Walking (stops walking at this step).")
+					actBtn.MouseButton1Click:Connect(function()
+						lay.posAction = isStop and "start" or "stop"
 						F.saveProfilesToDisk()
 						F.refreshProfilesUI()
 					end)
 
-					local whenBtn = F.makePillButton(
-						lRow,
-						"When: " .. (CFG.POS_TIMING_LABELS[lay.timing] or "After"),
-						UDim2.new(0.46, -26, 0.5, -10),
-						UDim2.new(0.32, -16, 0, 20),
-						THEME.Green
-					)
-					whenBtn.TextSize = 9
-					whenBtn.MouseButton1Click:Connect(function()
-						local ci = 1
-						for ti, tm in ipairs(CFG.POS_TIMINGS) do if tm == lay.timing then ci = ti break end end
-						lay.timing = CFG.POS_TIMINGS[(ci % #CFG.POS_TIMINGS) + 1]
-						F.saveProfilesToDisk()
-						F.refreshProfilesUI()
-					end)
+					if not isStop then
+						local hasRealSpot = (lay.posName ~= nil and lay.posName ~= "")
+						local spotBtn = F.makePillButton(
+							lRow,
+							"Spot: " .. (lay.posName or "None"),
+							UDim2.new(0, 74, 0.5, -10),
+							UDim2.new(1, -146, 0, 20),
+							hasRealSpot and THEME.Accent or THEME.PillIdle
+						)
+						spotBtn.TextSize = 9
+						spotBtn.TextColor3 = hasRealSpot and THEME.AccentText or THEME.SubText
+						spotBtn.TextTruncate = Enum.TextTruncate.AtEnd
+						spotBtn.MouseButton1Click:Connect(function()
+							if #state.posProfiles == 0 then
+								lay.posName = nil
+							else
+								local ci = 0
+								for pi, pp in ipairs(state.posProfiles) do if pp.name == lay.posName then ci = pi break end end
+								local nxt = state.posProfiles[ci + 1]
+								lay.posName = nxt and nxt.name or nil
+							end
+							F.saveProfilesToDisk()
+							F.refreshProfilesUI()
+						end)
+					else
+						local stopHint = Instance.new("TextLabel", lRow)
+						stopHint.Position = UDim2.new(0, 114, 0, 0)
+						stopHint.Size = UDim2.new(1, -186, 1, 0)
+						stopHint.BackgroundTransparency = 1
+						stopHint.Text = "Halts active walk"
+						stopHint.TextXAlignment = Enum.TextXAlignment.Left
+						stopHint.TextColor3 = THEME.SubText
+						stopHint.Font = Enum.Font.Code
+						stopHint.TextSize = 9
+					end
 				elseif lay.kind == "wait" then
 					local wLbl = Instance.new("TextLabel", lRow)
 					wLbl.Position = UDim2.new(0, 8, 0, 0)
@@ -4764,47 +5007,70 @@ F.addConn(S.UIS.InputBegan:Connect(function(input, gp)
 
 	if input.UserInputType == Enum.UserInputType.Keyboard and input.KeyCode ~= Enum.KeyCode.Unknown then
 		local kc = input.KeyCode
+
+		-- FIXED POS profile hotkey capture (Escape properly clears to nil)
 		if state.posBindTarget then
-			if not CFG.POS_BLOCKED_KEYS[kc] then
-				state.posBindTarget.key = (kc == Enum.KeyCode.Escape) and nil or kc
+			if kc == Enum.KeyCode.Escape then
+				state.posBindTarget.key = nil
+				F.savePosProfilesToDisk()
+			elseif not CFG.POS_BLOCKED_KEYS[kc] then
+				state.posBindTarget.key = kc
 				F.savePosProfilesToDisk()
 			end
 			state.posBindTarget = nil
 			F.refreshPosList()
 			return
 		end
+
+		-- FIXED global & macro hotkey capture (Escape cancels cleanly)
 		if state.bindingTarget then
 			local tgt = state.bindingTarget
 			state.bindingTarget = nil
+			local isEsc = (kc == Enum.KeyCode.Escape)
+
 			if tgt == "newProfileKey" then
-				state.selectedKey = kc
-				UI.BindBtn.Text = "Key: " .. F.keyLabel(kc)
+				if not isEsc then state.selectedKey = kc end
+				UI.BindBtn.Text = "Key: " .. F.keyLabel(state.selectedKey)
 				UI.BindBtn.BackgroundColor3 = THEME.Surface
-			elseif tgt == "profileKey" and state.bindingProfileName and state.profiles[state.bindingProfileName] then
-				state.profiles[state.bindingProfileName].key = kc
+			elseif tgt == "profileKey" then
+				if state.bindingProfileName and state.profiles[state.bindingProfileName] then
+					if isEsc then
+						state.profiles[state.bindingProfileName].key = Enum.KeyCode.Unknown
+					else
+						state.profiles[state.bindingProfileName].key = kc
+					end
+					F.saveProfilesToDisk()
+				end
 				state.bindingProfileName = nil
-				F.saveProfilesToDisk()
 				F.refreshProfilesUI()
 			elseif tgt == "toggleGuiKey" then
-				settings.toggleGuiKey = kc
-				UI.SetToggleKeyBtn.Text = kc.Name
+				if not isEsc then
+					settings.toggleGuiKey = kc
+					F.saveSettingsToDisk()
+				end
+				UI.SetToggleKeyBtn.Text = settings.toggleGuiKey.Name
 				UI.SetToggleKeyBtn.BackgroundColor3 = THEME.PillIdle
-				F.saveSettingsToDisk()
 			elseif tgt == "recordKey" then
-				settings.recordKey = kc
-				UI.SetRecKeyBtn.Text = kc.Name
+				if not isEsc then
+					settings.recordKey = kc
+					F.saveSettingsToDisk()
+				end
+				UI.SetRecKeyBtn.Text = settings.recordKey.Name
 				UI.SetRecKeyBtn.BackgroundColor3 = THEME.PillIdle
-				F.saveSettingsToDisk()
 			elseif tgt == "stopAllKey" then
-				settings.stopAllKey = kc
-				UI.SetStopAllBtn.Text = kc.Name
+				if not isEsc then
+					settings.stopAllKey = kc
+					F.saveSettingsToDisk()
+				end
+				UI.SetStopAllBtn.Text = settings.stopAllKey.Name
 				UI.SetStopAllBtn.BackgroundColor3 = THEME.PillIdle
-				F.saveSettingsToDisk()
 			elseif tgt == "autoJoinKey" then
-				settings.autoJoinKey = kc
-				UI.AutoJoinKeyBtn.Text = "Key: " .. F.keyLabel(kc)
+				if not isEsc then
+					settings.autoJoinKey = kc
+					F.saveSettingsToDisk()
+				end
+				UI.AutoJoinKeyBtn.Text = "Key: " .. F.keyLabel(settings.autoJoinKey)
 				UI.AutoJoinKeyBtn.BackgroundColor3 = THEME.PillIdle
-				F.saveSettingsToDisk()
 			end
 			return
 		end
@@ -4841,14 +5107,14 @@ F.addConn(S.UIS.InputBegan:Connect(function(input, gp)
 				if state.posWalking and state.posActiveProfile == posP then
 					F.stopPosWalk("Stopped", true)
 				else
-					F.walkToPos(posP.pos, posP, nil)
+					F.walkToPos(posP.pos, posP, nil, nil)
 				end
 				return
 			end
 		end
 
 		for mName, mData in pairs(state.profiles) do
-			if mData.key == kc then
+			if mData.key == kc and kc ~= Enum.KeyCode.Unknown then
 				if mData.running then F.stopMacro(mName) else F.startMacro(mName) end
 				return
 			end
@@ -4906,6 +5172,7 @@ function F.unloadScript()
 	state.unloaded = true
 	F.stopAllMacros()
 	F.releaseAllPosKeys()
+	if F.cleanupAutoJoinConns then pcall(F.cleanupAutoJoinConns) end
 	if state.zoneVisualFolder and state.zoneVisualFolder.Parent then
 		pcall(function() state.zoneVisualFolder:Destroy() end)
 	end
