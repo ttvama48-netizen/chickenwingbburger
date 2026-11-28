@@ -1,5 +1,5 @@
 -- ============================================================================
--- CHICKEN WING BURGER HUB  |  V-1.0.2
+-- CHICKEN WING BURGER HUB  |  V-1.0.2 (REBUILT & FIXED)
 -- PART 1 OF 4: Core Config, Persistence, Tooltip/Info Engine & Password Gate
 -- ============================================================================
 
@@ -76,7 +76,7 @@ local CFG = {
 		horizontal = Vector2.new(804, 396)
 	},
 	QUICK_PRESETS = {
-		"#121318", "#0A0B0F", "#F2F4F8", "#1B2B4B",
+		"#845EF7", "#0A0B0F", "#F2F4F8", "#1B2B4B",
 		"#0F3D2E", "#4A151B", "#381E5C", "#EAB308"
 	},
 	POS_METHODS = { "WASD Keys", "OS Keys", "Natural Move", "Natural MoveTo", "Velocity Assist" },
@@ -130,7 +130,7 @@ local CFG = {
 	hasKeyAPI = (type(keypress) == "function" and type(keyrelease) == "function")
 }
 
--- Changelog History
+-- Changelog History (Unchanged)
 local CHANGELOG = {
 	{
 		version = "V-1.0.2",
@@ -201,16 +201,8 @@ local state = {
 	isMinimized = false,
 	activeTab = "main",
 	isResizing = false,
-	hasShownMinNotify = false,
-	activeMinTween = nil,
-	activeRecTween = nil,
-	activePauseTween = nil,
-	activeIndicatorTween = nil,
-	activePageTweens = {},
 	activeToast = nil,
 	tooltipToken = 0,
-	tabTransitionId = 0,
-	renderConn = nil,
 	bindingTarget = nil,
 	bindingProfileName = nil,
 	pendingEvents = {},
@@ -237,30 +229,23 @@ local state = {
 	posWalking = false,
 	posWalkMode = 1,
 	posWalkId = 0,
-	posBtnFlashId = 0,
 	posSendingKey = false,
 	posBindTarget = nil,
 	posActiveProfile = nil,
 	posActiveZoneId = nil,
 	posProfiles = {},
-	posRowConns = {},
 	posHeldKeys = {},
-	posRenderConn = nil,
-	posPreAnimConn = nil,
-	posStepConn = nil,
-	posHeartConn = nil,
 	cachedHum = nil,
 	cachedRoot = nil,
-	lastScan = 0,
 	-- Zones Runtime State
 	zoneDraftCorners = { nil, nil, nil, nil },
 	zoneDraftMacro = nil,
 	zoneDraftPos = nil,
 	zones = {},
 	zoneVisualFolder = nil,
-	zonePreviewParts = {},
-	zoneVisualParts = {},
-	-- Auto Join Runtime State
+	-- Auto Join Runtime State (Event-Driven Cache = Zero FPS Drop)
+	autoJoinCache = {},
+	autoJoinCacheBuilt = false,
 	autoJoinSeenAt = 0,
 	autoJoinCooldownUntil = 0
 }
@@ -292,7 +277,10 @@ local THEME = {
 local UI = {
 	bloomLayers = {},
 	bloomGradients = {},
-	settingRows = {},
+	surfaceCards = {},
+	rowCards = {},
+	pillButtons = {},
+	scrollFrames = {},
 	categoryLabels = {},
 	toggleRefreshers = {},
 	sidebarTabs = {},
@@ -369,7 +357,7 @@ function F.colorToHex(c)
 	)
 end
 
-function F.computePaletteFromHex(hexStr)
+function F.computePaletteFromHex(hexStr, preserveHue)
 	local primary, normalized = F.parseHexColor(hexStr)
 	if not primary then
 		primary = Color3.fromRGB(132, 94, 247)
@@ -378,7 +366,9 @@ function F.computePaletteFromHex(hexStr)
 	settings.accentHex = normalized
 
 	local h, s, v = primary:ToHSV()
-	if s > 0.001 and v > 0.001 then state.pickerH = h end
+	if not preserveHue and s > 0.001 and v > 0.001 then
+		state.pickerH = h
+	end
 	state.pickerS, state.pickerV = s, v
 
 	local secondary = Color3.fromHSV((state.pickerH + 0.075) % 1, math.clamp(s * 0.9 + 0.1, 0, 1), math.clamp(v * 1.12, 0.3, 1))
@@ -443,7 +433,6 @@ function F.eventsToActionLayers(events)
 			out[#out + 1] = {
 				kind = "wait",
 				enabled = true,
-				parallel = false,
 				waitMs = dMs
 			}
 		end
@@ -451,7 +440,6 @@ function F.eventsToActionLayers(events)
 			out[#out + 1] = {
 				kind = "key",
 				enabled = true,
-				parallel = false,
 				keyCode = ev.keyCode,
 				isDown = (ev.isDown == true)
 			}
@@ -459,7 +447,6 @@ function F.eventsToActionLayers(events)
 			out[#out + 1] = {
 				kind = "mouse",
 				enabled = true,
-				parallel = false,
 				button = ev.button or 0,
 				x = ev.x or 0,
 				y = ev.y or 0,
@@ -568,7 +555,6 @@ function F.saveProfilesToDisk()
 			serLayers[#serLayers + 1] = {
 				kind = lay.kind,
 				enabled = (lay.enabled ~= false),
-				parallel = (lay.parallel == true),
 				keyName = lay.keyCode and lay.keyCode.Name or nil,
 				isDown = (lay.isDown == true),
 				button = lay.button,
@@ -583,6 +569,7 @@ function F.saveProfilesToDisk()
 			keyName = data.key.Name,
 			mode = data.mode or "loop",
 			repeatCount = data.repeatCount or 3,
+			layerDelayMs = math.clamp(math.floor(tonumber(data.layerDelayMs) or 0), 0, 60000),
 			waitEnabled = data.waitEnabled == true,
 			waitMs = math.clamp(math.floor(tonumber(data.waitMs) or 500), 0, 600000),
 			layers = serLayers
@@ -616,7 +603,6 @@ function F.loadProfilesFromDisk()
 						layers[#layers + 1] = {
 							kind = lay.kind or "wait",
 							enabled = (lay.enabled ~= false),
-							parallel = (lay.parallel == true),
 							keyCode = F.getKeyEnum(lay.keyName, nil),
 							isDown = (lay.isDown == true),
 							button = lay.button,
@@ -646,6 +632,7 @@ function F.loadProfilesFromDisk()
 				key = F.getKeyEnum(data.keyName, Enum.KeyCode.Unknown),
 				mode = mode,
 				repeatCount = math.max(1, math.floor(tonumber(data.repeatCount) or 3)),
+				layerDelayMs = math.clamp(math.floor(tonumber(data.layerDelayMs) or 0), 0, 60000),
 				waitEnabled = (data.waitEnabled == true),
 				waitMs = math.clamp(math.floor(tonumber(data.waitMs) or 500), 0, 600000),
 				layers = layers,
@@ -817,7 +804,7 @@ function F.tapPosJump(preferOS)
 end
 
 ----------------------------------------------------------------
--- ANTI-CRASH UI PRIMITIVES & TWO-TIER TOOLTIP / (i) BADGE ENGINE
+-- UI PRIMITIVES & TWO-TIER TOOLTIP / (i) BADGE ENGINE
 ----------------------------------------------------------------
 function F.addCorner(parent, radius)
 	local c = Instance.new("UICorner")
@@ -1070,7 +1057,6 @@ function F.hideTooltip()
 	end
 end
 
--- Tier 1: Tiny circled (i) badge at top-right of non-obvious controls
 function F.attachInfoBadge(parent, textOrFn, offsetX, offsetY)
 	local badge = Instance.new("TextButton", parent)
 	badge.Name = "InfoBadge"
@@ -1104,7 +1090,6 @@ function F.attachInfoBadge(parent, textOrFn, offsetX, offsetY)
 	return badge
 end
 
--- Tier 2: 3.5-second hover-only tooltip for obvious buttons (no i badge)
 function F.attachDelayedTooltip(target, textOrFn, delaySec)
 	local waitTime = delaySec or 3.5
 	local myToken = 0
@@ -1254,6 +1239,21 @@ end
 -- PART 2 OF 4: Shell, Scrollable Sidebar, Macros, POS, Zones & Auto Join Pages
 -- ============================================================================
 
+local function regSurface(obj)
+	UI.surfaceCards[#UI.surfaceCards + 1] = obj
+	return obj
+end
+
+local function regRow(obj)
+	UI.rowCards[#UI.rowCards + 1] = obj
+	return obj
+end
+
+local function regScroll(obj)
+	UI.scrollFrames[#UI.scrollFrames + 1] = obj
+	return obj
+end
+
 ----------------------------------------------------------------
 -- BUILD SHELL, BLOOM, ROTATING BORDER, HEADER & FOOTER
 ----------------------------------------------------------------
@@ -1273,7 +1273,7 @@ do
 	sc.Scale = 1
 	UI.MainScale = sc
 
-	-- Ambient Drop Shadows
+	-- Ambient Drop Shadows (hidden automatically in FPS Optimized Mode)
 	local shOut = Instance.new("Frame", main)
 	shOut.Position = UDim2.new(0, -10, 0, -6)
 	shOut.Size = UDim2.new(1, 20, 1, 20)
@@ -1499,7 +1499,7 @@ do
 	UI.SidebarHeader.Font = Enum.Font.GothamBold
 	UI.SidebarHeader.TextSize = 9
 
-	local holder = Instance.new("ScrollingFrame", sb)
+	local holder = regScroll(Instance.new("ScrollingFrame", sb))
 	holder.Name = "TabScroll"
 	holder.Position = UDim2.new(0, 8, 0, 28)
 	holder.Size = UDim2.new(1, -16, 1, -88)
@@ -1722,7 +1722,7 @@ do
 	ctrl.BackgroundTransparency = 1
 	UI.ControlsPanel = ctrl
 
-	UI.StatusPill = Instance.new("Frame", ctrl)
+	UI.StatusPill = regSurface(Instance.new("Frame", ctrl))
 	UI.StatusPill.Size = UDim2.new(1, 0, 0, 24)
 	UI.StatusPill.BackgroundColor3 = THEME.Surface
 	UI.StatusPill.BorderSizePixel = 0
@@ -1782,7 +1782,7 @@ do
 	UI.PlayIcon.TextSize = 13
 	UI.PlayIcon.Visible = false
 
-	UI.NameBox = Instance.new("TextBox", ctrl)
+	UI.NameBox = regSurface(Instance.new("TextBox", ctrl))
 	UI.NameBox.Position = UDim2.new(0, 0, 0, 70)
 	UI.NameBox.Size = UDim2.new(0.58, -4, 0, 30)
 	UI.NameBox.BackgroundColor3 = THEME.Surface
@@ -1795,7 +1795,7 @@ do
 	UI.NameBox.BorderSizePixel = 0
 	F.addCorner(UI.NameBox, UDim.new(1, 0))
 
-	UI.BindBtn = F.makePillButton(ctrl, "Key: F6", UDim2.new(0.58, 4, 0, 70), UDim2.new(0.42, -4, 0, 30), THEME.Surface)
+	UI.BindBtn = regSurface(F.makePillButton(ctrl, "Key: F6", UDim2.new(0.58, 4, 0, 70), UDim2.new(0.42, -4, 0, 30), THEME.Surface))
 	UI.BindBtn.TextSize = 11
 	F.attachInfoBadge(UI.BindBtn, "Sets the trigger hotkey for the macro you are about to save.", -15, 2)
 
@@ -1818,7 +1818,7 @@ do
 	UI.ListHeader.Font = Enum.Font.GothamBold
 	UI.ListHeader.TextSize = 9
 
-	UI.ProfileContainer = Instance.new("Frame", profs)
+	UI.ProfileContainer = regSurface(Instance.new("Frame", profs))
 	UI.ProfileContainer.Position = UDim2.new(0, 0, 0, 18)
 	UI.ProfileContainer.Size = UDim2.new(1, 0, 1, -18)
 	UI.ProfileContainer.BackgroundColor3 = THEME.Surface
@@ -1826,7 +1826,7 @@ do
 	UI.ProfileContainer.BorderSizePixel = 0
 	F.addCorner(UI.ProfileContainer, UDim.new(0, 16))
 
-	UI.ProfileScroll = Instance.new("ScrollingFrame", UI.ProfileContainer)
+	UI.ProfileScroll = regScroll(Instance.new("ScrollingFrame", UI.ProfileContainer))
 	UI.ProfileScroll.Position = UDim2.new(0, 7, 0, 7)
 	UI.ProfileScroll.Size = UDim2.new(1, -14, 1, -14)
 	UI.ProfileScroll.BackgroundTransparency = 1
@@ -1855,7 +1855,7 @@ do
 	UI.PosHeaderLeft.Font = Enum.Font.GothamBold
 	UI.PosHeaderLeft.TextSize = 10
 
-	UI.PosCoordCard = Instance.new("Frame", pLeft)
+	UI.PosCoordCard = regSurface(Instance.new("Frame", pLeft))
 	UI.PosCoordCard.Position = UDim2.new(0, 0, 0, 18)
 	UI.PosCoordCard.Size = UDim2.new(1, 0, 0, 34)
 	UI.PosCoordCard.BackgroundColor3 = THEME.Surface
@@ -1875,7 +1875,7 @@ do
 	UI.PosCopyBtn = F.makePillButton(UI.PosCoordCard, "Copy", UDim2.new(1, -56, 0.5, -11), UDim2.new(0, 50, 0, 22), THEME.PillIdle)
 	UI.PosCopyBtn.TextSize = 11
 
-	UI.PosTargetBox = Instance.new("TextBox", pLeft)
+	UI.PosTargetBox = regSurface(Instance.new("TextBox", pLeft))
 	UI.PosTargetBox.Position = UDim2.new(0, 0, 0, 58)
 	UI.PosTargetBox.Size = UDim2.new(1, 0, 0, 32)
 	UI.PosTargetBox.BackgroundColor3 = THEME.Surface
@@ -1899,7 +1899,7 @@ do
 		return CFG.POS_METHOD_DESC[state.posWalkMode] or "Cycles between the 5 movement backends."
 	end, -16, 2)
 
-	UI.PosStatusPill = Instance.new("Frame", pLeft)
+	UI.PosStatusPill = regSurface(Instance.new("Frame", pLeft))
 	UI.PosStatusPill.Position = UDim2.new(0, 0, 0, 172)
 	UI.PosStatusPill.Size = UDim2.new(1, 0, 0, 24)
 	UI.PosStatusPill.BackgroundColor3 = THEME.Surface
@@ -1929,7 +1929,7 @@ do
 	UI.PosHeaderRight.Font = Enum.Font.GothamBold
 	UI.PosHeaderRight.TextSize = 9
 
-	UI.PosNameBox = Instance.new("TextBox", pRight)
+	UI.PosNameBox = regSurface(Instance.new("TextBox", pRight))
 	UI.PosNameBox.Position = UDim2.new(0, 0, 0, 18)
 	UI.PosNameBox.Size = UDim2.new(1, -68, 0, 28)
 	UI.PosNameBox.BackgroundColor3 = THEME.Surface
@@ -1946,7 +1946,7 @@ do
 	UI.PosSaveBtn.Font = Enum.Font.GothamBold
 	UI.PosSaveBtn.TextSize = 11
 
-	UI.PosListCard = Instance.new("Frame", pRight)
+	UI.PosListCard = regSurface(Instance.new("Frame", pRight))
 	UI.PosListCard.Position = UDim2.new(0, 0, 0, 52)
 	UI.PosListCard.Size = UDim2.new(1, 0, 1, -52)
 	UI.PosListCard.BackgroundColor3 = THEME.Surface
@@ -1954,7 +1954,7 @@ do
 	UI.PosListCard.BorderSizePixel = 0
 	F.addCorner(UI.PosListCard, UDim.new(0, 14))
 
-	UI.PosList = Instance.new("ScrollingFrame", UI.PosListCard)
+	UI.PosList = regScroll(Instance.new("ScrollingFrame", UI.PosListCard))
 	UI.PosList.Position = UDim2.new(0, 6, 0, 6)
 	UI.PosList.Size = UDim2.new(1, -12, 1, -12)
 	UI.PosList.BackgroundTransparency = 1
@@ -1972,7 +1972,7 @@ do
 	UI.PosEmptyLbl.Font = Enum.Font.Gotham
 	UI.PosEmptyLbl.TextSize = 11
 
-	-- ================= PAGE 3: ZONES (HEADER OVERLAP FIXED) =================
+	-- ================= PAGE 3: ZONES =================
 	local zonesPage = Instance.new("Frame", vp)
 	zonesPage.Size = UDim2.new(1, 0, 1, 0)
 	zonesPage.BackgroundTransparency = 1
@@ -2004,7 +2004,7 @@ do
 	UI.ZoneMasterVisBtn.TextColor3 = settings.zoneVisualsMaster and THEME.AccentText or THEME.SubText
 	F.attachInfoBadge(UI.ZoneMasterVisBtn, "Master toggle for glowing client-side 4-corner floor outlines.", -14, -4)
 
-	UI.ZoneNameBox = Instance.new("TextBox", zCreate)
+	UI.ZoneNameBox = regSurface(Instance.new("TextBox", zCreate))
 	UI.ZoneNameBox.Position = UDim2.new(0, 0, 0, 24)
 	UI.ZoneNameBox.Size = UDim2.new(1, -64, 0, 28)
 	UI.ZoneNameBox.BackgroundColor3 = THEME.Surface
@@ -2038,12 +2038,12 @@ do
 	end
 	F.attachInfoBadge(cRow, "Stand at each corner of your area and click Set C1 to C4. Detection is 2D (X, Z) and ignores height.", -14, -4)
 
-	UI.ZoneMacroLinkBtn = F.makePillButton(zCreate, "Macro: None", UDim2.new(0, 0, 0, 92), UDim2.new(0.5, -3, 0, 26), THEME.Surface)
+	UI.ZoneMacroLinkBtn = regSurface(F.makePillButton(zCreate, "Macro: None", UDim2.new(0, 0, 0, 92), UDim2.new(0.5, -3, 0, 26), THEME.Surface))
 	UI.ZoneMacroLinkBtn.TextSize = 10
 	UI.ZoneMacroLinkBtn.TextTruncate = Enum.TextTruncate.AtEnd
 	F.attachInfoBadge(UI.ZoneMacroLinkBtn, "Optional: cycles a saved Macro to trigger when this zone activates.", -14, 1)
 
-	UI.ZonePosLinkBtn = F.makePillButton(zCreate, "POS: None", UDim2.new(0.5, 3, 0, 92), UDim2.new(0.5, -3, 0, 26), THEME.Surface)
+	UI.ZonePosLinkBtn = regSurface(F.makePillButton(zCreate, "POS: None", UDim2.new(0.5, 3, 0, 92), UDim2.new(0.5, -3, 0, 26), THEME.Surface))
 	UI.ZonePosLinkBtn.TextSize = 10
 	UI.ZonePosLinkBtn.TextTruncate = Enum.TextTruncate.AtEnd
 	F.attachInfoBadge(UI.ZonePosLinkBtn, "Optional: cycles a saved POS spot to walk to when this zone activates.", -14, 1)
@@ -2066,7 +2066,7 @@ do
 	UI.ZoneHeaderRight.Font = Enum.Font.GothamBold
 	UI.ZoneHeaderRight.TextSize = 9
 
-	UI.ZoneListCard = Instance.new("Frame", zListPanel)
+	UI.ZoneListCard = regSurface(Instance.new("Frame", zListPanel))
 	UI.ZoneListCard.Position = UDim2.new(0, 0, 0, 18)
 	UI.ZoneListCard.Size = UDim2.new(1, 0, 1, -18)
 	UI.ZoneListCard.BackgroundColor3 = THEME.Surface
@@ -2074,7 +2074,7 @@ do
 	UI.ZoneListCard.BorderSizePixel = 0
 	F.addCorner(UI.ZoneListCard, UDim.new(0, 14))
 
-	UI.ZoneListScroll = Instance.new("ScrollingFrame", UI.ZoneListCard)
+	UI.ZoneListScroll = regScroll(Instance.new("ScrollingFrame", UI.ZoneListCard))
 	UI.ZoneListScroll.Position = UDim2.new(0, 6, 0, 6)
 	UI.ZoneListScroll.Size = UDim2.new(1, -12, 1, -12)
 	UI.ZoneListScroll.BackgroundTransparency = 1
@@ -2100,7 +2100,7 @@ do
 	UI.AutoJoinHeader.Font = Enum.Font.GothamBold
 	UI.AutoJoinHeader.TextSize = 10
 
-	local ajCard = Instance.new("Frame", ajPage)
+	local ajCard = regSurface(Instance.new("Frame", ajPage))
 	ajCard.Position = UDim2.new(0, 14, 0, 34)
 	ajCard.Size = UDim2.new(1, -28, 0, 224)
 	ajCard.BackgroundColor3 = THEME.Surface
@@ -2109,7 +2109,7 @@ do
 	UI.AutoJoinCard = ajCard
 
 	-- Row 1: Enable Auto Join Toggle
-	local ajRow1 = Instance.new("Frame", ajCard)
+	local ajRow1 = regRow(Instance.new("Frame", ajCard))
 	ajRow1.Position = UDim2.new(0, 12, 0, 10)
 	ajRow1.Size = UDim2.new(1, -24, 0, 42)
 	ajRow1.BackgroundColor3 = THEME.Row
@@ -2131,6 +2131,9 @@ do
 		settings.autoJoinEnabled = val
 		state.autoJoinSeenAt = 0
 		F.saveSettingsToDisk()
+		if val and F.ensureAutoJoinCache then
+			F.ensureAutoJoinCache()
+		end
 		if UI.AutoJoinStatusLbl then
 			UI.AutoJoinStatusLbl.Text = val and "Watching for 'Join Spot' on any court..." or "Disabled  •  Toggle ON to watch"
 		end
@@ -2138,7 +2141,7 @@ do
 	F.attachInfoBadge(ajRow1, "Watches your screen for any court's 'Join Spot' prompt and joins automatically. Ignores 'Leave Spot' so it never steps off.", -16, 2)
 
 	-- Row 2: Join Delay (Seconds) — 0 = Instant
-	local ajRow2 = Instance.new("Frame", ajCard)
+	local ajRow2 = regRow(Instance.new("Frame", ajCard))
 	ajRow2.Position = UDim2.new(0, 12, 0, 60)
 	ajRow2.Size = UDim2.new(1, -24, 0, 42)
 	ajRow2.BackgroundColor3 = THEME.Row
@@ -2170,7 +2173,7 @@ do
 	F.attachInfoBadge(ajRow2, "Set to 0 to join instantly when 'Join Spot' appears, or enter seconds (e.g. 0.5 or 2) to wait before joining.", -16, 2)
 
 	-- Row 3: Trigger Method (Press Keybind vs Click Box)
-	local ajRow3 = Instance.new("Frame", ajCard)
+	local ajRow3 = regRow(Instance.new("Frame", ajCard))
 	ajRow3.Position = UDim2.new(0, 12, 0, 110)
 	ajRow3.Size = UDim2.new(1, -24, 0, 42)
 	ajRow3.BackgroundColor3 = THEME.Row
@@ -2209,7 +2212,7 @@ do
 	F.attachInfoBadge(ajRow3, "Press Key taps your court interact key (default ] or E). Click Box clicks the on-screen Join Spot prompt directly.", -16, 2)
 
 	-- Row 4: Live Status Pill
-	UI.AutoJoinStatusPill = Instance.new("Frame", ajCard)
+	UI.AutoJoinStatusPill = regRow(Instance.new("Frame", ajCard))
 	UI.AutoJoinStatusPill.Position = UDim2.new(0, 12, 0, 164)
 	UI.AutoJoinStatusPill.Size = UDim2.new(1, -24, 0, 44)
 	UI.AutoJoinStatusPill.BackgroundColor3 = THEME.Card
@@ -2228,23 +2231,38 @@ do
 	UI.AutoJoinStatusLbl.TextXAlignment = Enum.TextXAlignment.Left
 end
 -- ============================================================================
--- PART 3 OF 4: News, Theme, Settings, Debug, Resize, POS, Zones & Auto Join
+-- PART 3 OF 4: News, Theme (HSV), Categorized Settings, Debug, Resize & Engines
 -- ============================================================================
 
+local function regSurface3(obj)
+	UI.surfaceCards[#UI.surfaceCards + 1] = obj
+	return obj
+end
+
+local function regRow3(obj)
+	UI.rowCards[#UI.rowCards + 1] = obj
+	return obj
+end
+
+local function regScroll3(obj)
+	UI.scrollFrames[#UI.scrollFrames + 1] = obj
+	return obj
+end
+
 ----------------------------------------------------------------
--- PAGES 5..8: NEWS, THEME STUDIO, SETTINGS & DEBUG
+-- PAGES 5..8: NEWS, THEME STUDIO (HSV), SETTINGS & DEBUG
 ----------------------------------------------------------------
 do
 	local vp = UI.Viewport
 
-	-- ================= PAGE 5: NEWS / CHANGELOG =================
+	-- ================= PAGE 5: NEWS / CHANGELOG (UNCHANGED) =================
 	local newsPage = Instance.new("Frame", vp)
 	newsPage.Size = UDim2.new(1, 0, 1, 0)
 	newsPage.BackgroundTransparency = 1
 	newsPage.Visible = false
 	UI.pages.news = newsPage
 
-	local nScroll = Instance.new("ScrollingFrame", newsPage)
+	local nScroll = regScroll3(Instance.new("ScrollingFrame", newsPage))
 	nScroll.Position = UDim2.new(0, 14, 0, 12)
 	nScroll.Size = UDim2.new(1, -28, 1, -24)
 	nScroll.BackgroundTransparency = 1
@@ -2262,13 +2280,12 @@ do
 		end
 		local cardH = 38 + notesH + 8
 
-		local card = Instance.new("Frame", nScroll)
+		local card = regSurface3(Instance.new("Frame", nScroll))
 		card.Position = UDim2.new(0, 0, 0, ny)
 		card.Size = UDim2.new(1, -6, 0, cardH)
 		card.BackgroundColor3 = THEME.Surface
 		card.BorderSizePixel = 0
 		F.addCorner(card, UDim.new(0, 14))
-		UI.settingRows[#UI.settingRows + 1] = card
 
 		local verLbl = Instance.new("TextLabel", card)
 		verLbl.Position = UDim2.new(0, 14, 0, 10)
@@ -2313,14 +2330,14 @@ do
 	end
 	nScroll.CanvasSize = UDim2.new(0, 0, 0, ny + 6)
 
-	-- ================= PAGE 6: THEME STUDIO =================
+	-- ================= PAGE 6: THEME STUDIO (FULL HSV PICKER) =================
 	local themePage = Instance.new("Frame", vp)
 	themePage.Size = UDim2.new(1, 0, 1, 0)
 	themePage.BackgroundTransparency = 1
 	themePage.Visible = false
 	UI.pages.theme = themePage
 
-	local tScroll = Instance.new("ScrollingFrame", themePage)
+	local tScroll = regScroll3(Instance.new("ScrollingFrame", themePage))
 	tScroll.Position = UDim2.new(0, 14, 0, 12)
 	tScroll.Size = UDim2.new(1, -28, 1, -24)
 	tScroll.BackgroundTransparency = 1
@@ -2329,8 +2346,8 @@ do
 	tScroll.ScrollBarImageColor3 = THEME.Accent
 	UI.ThemeScroll = tScroll
 
-	local tCard = Instance.new("Frame", tScroll)
-	tCard.Size = UDim2.new(1, -6, 0, 260)
+	local tCard = regSurface3(Instance.new("Frame", tScroll))
+	tCard.Size = UDim2.new(1, -6, 0, 272)
 	tCard.BackgroundColor3 = THEME.Surface
 	tCard.BorderSizePixel = 0
 	F.addCorner(tCard, UDim.new(0, 16))
@@ -2340,15 +2357,100 @@ do
 	tHdr.Position = UDim2.new(0, 14, 0, 10)
 	tHdr.Size = UDim2.new(1, -28, 0, 16)
 	tHdr.BackgroundTransparency = 1
-	tHdr.Text = "ACCENT COLOR & QUICK PRESETS"
+	tHdr.Text = "THEME STUDIO  •  CUSTOM ACCENT & TINT"
 	tHdr.TextXAlignment = Enum.TextXAlignment.Left
 	tHdr.TextColor3 = THEME.SubText
 	tHdr.Font = Enum.Font.GothamBold
 	tHdr.TextSize = 10
 
-	UI.HexBox = Instance.new("TextBox", tCard)
-	UI.HexBox.Position = UDim2.new(0, 14, 0, 32)
-	UI.HexBox.Size = UDim2.new(0.55, -18, 0, 30)
+	-- Saturation / Value Square
+	local svBox = Instance.new("TextButton", tCard)
+	svBox.Position = UDim2.new(0, 14, 0, 32)
+	svBox.Size = UDim2.new(1, -54, 0, 134)
+	svBox.BackgroundColor3 = Color3.fromHSV(state.pickerH, 1, 1)
+	svBox.Text = ""
+	svBox.AutoButtonColor = false
+	svBox.BorderSizePixel = 0
+	svBox.ClipsDescendants = true
+	F.addCorner(svBox, UDim.new(0, 10))
+	UI.SVBox = svBox
+
+	local svWhite = Instance.new("Frame", svBox)
+	svWhite.Size = UDim2.new(1, 0, 1, 0)
+	svWhite.BackgroundColor3 = Color3.new(1, 1, 1)
+	svWhite.BorderSizePixel = 0
+	local svWhiteGrad = Instance.new("UIGradient", svWhite)
+	svWhiteGrad.Transparency = NumberSequence.new({
+		NumberSequenceKeypoint.new(0, 0),
+		NumberSequenceKeypoint.new(1, 1)
+	})
+
+	local svBlack = Instance.new("Frame", svBox)
+	svBlack.Size = UDim2.new(1, 0, 1, 0)
+	svBlack.BackgroundColor3 = Color3.new(0, 0, 0)
+	svBlack.BorderSizePixel = 0
+	local svBlackGrad = Instance.new("UIGradient", svBlack)
+	svBlackGrad.Rotation = 90
+	svBlackGrad.Transparency = NumberSequence.new({
+		NumberSequenceKeypoint.new(0, 1),
+		NumberSequenceKeypoint.new(1, 0)
+	})
+
+	local svKnob = Instance.new("Frame", svBox)
+	svKnob.AnchorPoint = Vector2.new(0.5, 0.5)
+	svKnob.Size = UDim2.new(0, 12, 0, 12)
+	svKnob.Position = UDim2.new(state.pickerS, 0, 1 - state.pickerV, 0)
+	svKnob.BackgroundColor3 = Color3.new(1, 1, 1)
+	svKnob.BorderSizePixel = 0
+	svKnob.ZIndex = 5
+	F.addCorner(svKnob, UDim.new(1, 0))
+	UI.SVKnob = svKnob
+
+	-- Vertical Hue Bar
+	local hueBar = Instance.new("TextButton", tCard)
+	hueBar.Position = UDim2.new(1, -32, 0, 32)
+	hueBar.Size = UDim2.new(0, 18, 0, 134)
+	hueBar.BackgroundColor3 = Color3.new(1, 1, 1)
+	hueBar.Text = ""
+	hueBar.AutoButtonColor = false
+	hueBar.BorderSizePixel = 0
+	F.addCorner(hueBar, UDim.new(0, 9))
+	UI.HueBar = hueBar
+
+	local hueGrad = Instance.new("UIGradient", hueBar)
+	hueGrad.Rotation = 90
+	hueGrad.Color = ColorSequence.new({
+		ColorSequenceKeypoint.new(0.00, Color3.fromRGB(255, 0, 0)),
+		ColorSequenceKeypoint.new(0.17, Color3.fromRGB(255, 255, 0)),
+		ColorSequenceKeypoint.new(0.33, Color3.fromRGB(0, 255, 0)),
+		ColorSequenceKeypoint.new(0.50, Color3.fromRGB(0, 255, 255)),
+		ColorSequenceKeypoint.new(0.67, Color3.fromRGB(0, 0, 255)),
+		ColorSequenceKeypoint.new(0.83, Color3.fromRGB(255, 0, 255)),
+		ColorSequenceKeypoint.new(1.00, Color3.fromRGB(255, 0, 0))
+	})
+
+	local hueKnob = Instance.new("Frame", hueBar)
+	hueKnob.AnchorPoint = Vector2.new(0.5, 0.5)
+	hueKnob.Size = UDim2.new(1, 4, 0, 6)
+	hueKnob.Position = UDim2.new(0.5, 0, state.pickerH, 0)
+	hueKnob.BackgroundColor3 = Color3.new(1, 1, 1)
+	hueKnob.BorderSizePixel = 0
+	hueKnob.ZIndex = 5
+	F.addCorner(hueKnob, UDim.new(1, 0))
+	UI.HueKnob = hueKnob
+
+	-- Preview Swatch + Hex Input + Apply Mode
+	local previewSwatch = Instance.new("Frame", tCard)
+	previewSwatch.Position = UDim2.new(0, 14, 0, 176)
+	previewSwatch.Size = UDim2.new(0, 30, 0, 30)
+	previewSwatch.BackgroundColor3 = THEME.Accent
+	previewSwatch.BorderSizePixel = 0
+	F.addCorner(previewSwatch, UDim.new(0, 8))
+	UI.ThemePreview = previewSwatch
+
+	UI.HexBox = regRow3(Instance.new("TextBox", tCard))
+	UI.HexBox.Position = UDim2.new(0, 50, 0, 176)
+	UI.HexBox.Size = UDim2.new(0.52, -54, 0, 30)
 	UI.HexBox.BackgroundColor3 = THEME.Row
 	UI.HexBox.Text = settings.accentHex
 	UI.HexBox.PlaceholderText = "#845EF7"
@@ -2362,23 +2464,95 @@ do
 	UI.ThemeModeBtn = F.makePillButton(
 		tCard,
 		settings.themeApplyMode == "full" and "Mode: Full Tint" or "Mode: Accents Only",
-		UDim2.new(0.55, 4, 0, 32),
-		UDim2.new(0.45, -18, 0, 30),
+		UDim2.new(0.52, 4, 0, 176),
+		UDim2.new(0.48, -18, 0, 30),
 		THEME.Accent
 	)
 	UI.ThemeModeBtn.TextSize = 11
 	UI.ThemeModeBtn.TextColor3 = THEME.AccentText
 
+	local presetLbl = Instance.new("TextLabel", tCard)
+	presetLbl.Position = UDim2.new(0, 14, 0, 214)
+	presetLbl.Size = UDim2.new(1, -28, 0, 14)
+	presetLbl.BackgroundTransparency = 1
+	presetLbl.Text = "QUICK PRESETS"
+	presetLbl.TextXAlignment = Enum.TextXAlignment.Left
+	presetLbl.TextColor3 = THEME.SubText
+	presetLbl.Font = Enum.Font.GothamBold
+	presetLbl.TextSize = 9
+
 	local swatchRow = Instance.new("Frame", tCard)
-	swatchRow.Position = UDim2.new(0, 14, 0, 72)
-	swatchRow.Size = UDim2.new(1, -28, 0, 32)
+	swatchRow.Position = UDim2.new(0, 14, 0, 232)
+	swatchRow.Size = UDim2.new(1, -28, 0, 28)
 	swatchRow.BackgroundTransparency = 1
+
+	function F.syncPickerVisuals()
+		if UI.SVBox then UI.SVBox.BackgroundColor3 = Color3.fromHSV(state.pickerH, 1, 1) end
+		if UI.SVKnob then UI.SVKnob.Position = UDim2.new(state.pickerS, 0, 1 - state.pickerV, 0) end
+		if UI.HueKnob then UI.HueKnob.Position = UDim2.new(0.5, 0, state.pickerH, 0) end
+		if UI.ThemePreview then UI.ThemePreview.BackgroundColor3 = THEME.Accent end
+		if UI.HexBox and not UI.HexBox:IsFocused() then UI.HexBox.Text = settings.accentHex end
+	end
+
+	local function applyFromHSV(saveDisk)
+		local col = Color3.fromHSV(state.pickerH, state.pickerS, state.pickerV)
+		F.computePaletteFromHex(F.colorToHex(col), true)
+		F.syncPickerVisuals()
+		if F.applyTheme then F.applyTheme() end
+		if saveDisk then F.saveSettingsToDisk() end
+	end
+
+	local function updateSVFromPos(pos)
+		local ap, as = svBox.AbsolutePosition, svBox.AbsoluteSize
+		if as.X <= 0 or as.Y <= 0 then return end
+		state.pickerS = math.clamp((pos.X - ap.X) / as.X, 0, 1)
+		state.pickerV = 1 - math.clamp((pos.Y - ap.Y) / as.Y, 0, 1)
+		applyFromHSV(false)
+	end
+
+	local function updateHueFromPos(pos)
+		local ap, as = hueBar.AbsolutePosition, hueBar.AbsoluteSize
+		if as.Y <= 0 then return end
+		state.pickerH = math.clamp((pos.Y - ap.Y) / as.Y, 0, 0.999)
+		applyFromHSV(false)
+	end
+
+	svBox.InputBegan:Connect(function(inp)
+		if inp.UserInputType == Enum.UserInputType.MouseButton1 then
+			state.draggingSV = true
+			updateSVFromPos(inp.Position)
+		end
+	end)
+	hueBar.InputBegan:Connect(function(inp)
+		if inp.UserInputType == Enum.UserInputType.MouseButton1 then
+			state.draggingHue = true
+			updateHueFromPos(inp.Position)
+		end
+	end)
+	F.addConn(S.UIS.InputChanged:Connect(function(inp)
+		if inp.UserInputType == Enum.UserInputType.MouseMovement then
+			if state.draggingSV then
+				updateSVFromPos(inp.Position)
+			elseif state.draggingHue then
+				updateHueFromPos(inp.Position)
+			end
+		end
+	end))
+	F.addConn(S.UIS.InputEnded:Connect(function(inp)
+		if inp.UserInputType == Enum.UserInputType.MouseButton1 then
+			if state.draggingSV or state.draggingHue then
+				state.draggingSV = false
+				state.draggingHue = false
+				F.saveSettingsToDisk()
+			end
+		end
+	end))
 
 	for i, hex in ipairs(CFG.QUICK_PRESETS) do
 		local c = F.parseHexColor(hex) or THEME.Accent
 		local sw = Instance.new("TextButton", swatchRow)
-		sw.Position = UDim2.new((i - 1) * 0.125, 2, 0, 2)
-		sw.Size = UDim2.new(0.125, -4, 0, 28)
+		sw.Position = UDim2.new((i - 1) * 0.125, 2, 0, 0)
+		sw.Size = UDim2.new(0.125, -4, 0, 26)
 		sw.BackgroundColor3 = c
 		sw.Text = ""
 		sw.AutoButtonColor = false
@@ -2386,57 +2560,18 @@ do
 		F.addCorner(sw, UDim.new(0, 8))
 		F.attachSpringPress(sw)
 		sw.MouseButton1Click:Connect(function()
-			F.computePaletteFromHex(hex)
-			UI.HexBox.Text = settings.accentHex
+			F.computePaletteFromHex(hex, false)
+			F.syncPickerVisuals()
 			F.saveSettingsToDisk()
 			if F.applyTheme then F.applyTheme() end
 		end)
 	end
 
-	-- Visual FX toggles inside Theme tab
-	local function addThemeToggle(yOff, label, initVal, cb)
-		local row = Instance.new("Frame", tCard)
-		row.Position = UDim2.new(0, 14, 0, yOff)
-		row.Size = UDim2.new(1, -28, 0, 38)
-		row.BackgroundColor3 = THEME.Row
-		row.BorderSizePixel = 0
-		F.addCorner(row, UDim.new(0, 10))
-		UI.settingRows[#UI.settingRows + 1] = row
-
-		local lbl = Instance.new("TextLabel", row)
-		lbl.Position = UDim2.new(0, 12, 0, 0)
-		lbl.Size = UDim2.new(1, -74, 1, 0)
-		lbl.BackgroundTransparency = 1
-		lbl.Text = label
-		lbl.TextXAlignment = Enum.TextXAlignment.Left
-		lbl.TextColor3 = THEME.Text
-		lbl.Font = Enum.Font.GothamSemibold
-		lbl.TextSize = 11
-
-		F.makeToggleSwitch(row, initVal, cb)
-	end
-
-	addThemeToggle(114, "Glowing Rotating Border", settings.glowingBorder, function(v)
-		settings.glowingBorder = v
-		F.saveSettingsToDisk()
-		if F.applyTheme then F.applyTheme() end
-	end)
-	addThemeToggle(160, "Outer Neon Bloom", settings.uiBloom, function(v)
-		settings.uiBloom = v
-		F.saveSettingsToDisk()
-		if F.applyTheme then F.applyTheme() end
-	end)
-	addThemeToggle(206, "FPS Optimized Mode (No Tweens)", settings.fpsOptimized, function(v)
-		settings.fpsOptimized = v
-		F.saveSettingsToDisk()
-		if F.applyTheme then F.applyTheme() end
-	end)
-
 	UI.HexBox.FocusLost:Connect(function()
 		local c, norm = F.parseHexColor(UI.HexBox.Text)
 		if c and norm then
-			F.computePaletteFromHex(norm)
-			UI.HexBox.Text = settings.accentHex
+			F.computePaletteFromHex(norm, false)
+			F.syncPickerVisuals()
 			F.saveSettingsToDisk()
 			if F.applyTheme then F.applyTheme() end
 		else
@@ -2447,21 +2582,21 @@ do
 	UI.ThemeModeBtn.MouseButton1Click:Connect(function()
 		settings.themeApplyMode = (settings.themeApplyMode == "full") and "accents" or "full"
 		UI.ThemeModeBtn.Text = (settings.themeApplyMode == "full") and "Mode: Full Tint" or "Mode: Accents Only"
-		F.computePaletteFromHex(settings.accentHex)
+		F.computePaletteFromHex(settings.accentHex, true)
 		F.saveSettingsToDisk()
 		if F.applyTheme then F.applyTheme() end
 	end)
 
-	tScroll.CanvasSize = UDim2.new(0, 0, 0, 276)
+	tScroll.CanvasSize = UDim2.new(0, 0, 0, 286)
 
-	-- ================= PAGE 7: SETTINGS =================
+	-- ================= PAGE 7: CATEGORIZED SETTINGS =================
 	local setPage = Instance.new("Frame", vp)
 	setPage.Size = UDim2.new(1, 0, 1, 0)
 	setPage.BackgroundTransparency = 1
 	setPage.Visible = false
 	UI.pages.settings = setPage
 
-	local sScroll = Instance.new("ScrollingFrame", setPage)
+	local sScroll = regScroll3(Instance.new("ScrollingFrame", setPage))
 	sScroll.Position = UDim2.new(0, 14, 0, 12)
 	sScroll.Size = UDim2.new(1, -28, 1, -24)
 	sScroll.BackgroundTransparency = 1
@@ -2471,49 +2606,68 @@ do
 	UI.SettingsScroll = sScroll
 
 	local sy = 0
-	local function addSetRow(label, infoTip)
-		local row = Instance.new("Frame", sScroll)
+	local function addCategory(titleText)
+		if sy > 0 then sy += 6 end
+		local hdr = Instance.new("TextLabel", sScroll)
+		hdr.Position = UDim2.new(0, 4, 0, sy)
+		hdr.Size = UDim2.new(1, -12, 0, 16)
+		hdr.BackgroundTransparency = 1
+		hdr.Text = string.upper(titleText)
+		hdr.TextXAlignment = Enum.TextXAlignment.Left
+		hdr.TextColor3 = THEME.Accent
+		hdr.Font = Enum.Font.GothamBold
+		hdr.TextSize = 10
+		UI.categoryLabels[#UI.categoryLabels + 1] = hdr
+		sy += 20
+	end
+
+	-- badgeOffsetX places (i) cleanly to the left of the row's control so it never clips
+	local function addSetRow(label, infoTip, badgeOffsetX)
+		local row = regSurface3(Instance.new("Frame", sScroll))
 		row.Position = UDim2.new(0, 0, 0, sy)
 		row.Size = UDim2.new(1, -6, 0, 40)
 		row.BackgroundColor3 = THEME.Surface
 		row.BorderSizePixel = 0
 		F.addCorner(row, UDim.new(0, 11))
-		UI.settingRows[#UI.settingRows + 1] = row
 
+		local rightReserve = math.abs(badgeOffsetX or -76) + 12
 		local lbl = Instance.new("TextLabel", row)
 		lbl.Position = UDim2.new(0, 12, 0, 0)
-		lbl.Size = UDim2.new(1, -138, 1, 0)
+		lbl.Size = UDim2.new(1, -rightReserve, 1, 0)
 		lbl.BackgroundTransparency = 1
 		lbl.Text = label
 		lbl.TextXAlignment = Enum.TextXAlignment.Left
 		lbl.TextColor3 = THEME.Text
 		lbl.Font = Enum.Font.GothamSemibold
 		lbl.TextSize = 11
+		lbl.TextTruncate = Enum.TextTruncate.AtEnd
 
 		if infoTip then
-			F.attachInfoBadge(row, infoTip, -16, 2)
+			F.attachInfoBadge(row, infoTip, badgeOffsetX or -76, 13)
 		end
 		sy += 46
 		return row
 	end
 
-	-- Hotkey rows
-	local rToggle = addSetRow("Hide / Show Hub Key", "Global hotkey to minimize or reopen the hub window.")
-	UI.SetToggleKeyBtn = F.makePillButton(rToggle, settings.toggleGuiKey.Name, UDim2.new(1, -118, 0.5, -12), UDim2.new(0, 96, 0, 24), THEME.PillIdle)
+	-- CATEGORY 1: KEYBINDS
+	addCategory("Keybinds")
+	local rToggle = addSetRow("Hide / Show Hub Key", "Global hotkey to minimize or reopen the hub window.", -130)
+	UI.SetToggleKeyBtn = F.makePillButton(rToggle, settings.toggleGuiKey.Name, UDim2.new(1, -108, 0.5, -12), UDim2.new(0, 96, 0, 24), THEME.PillIdle)
 	UI.SetToggleKeyBtn.TextSize = 10
 
-	local rRec = addSetRow("Start / Stop Recording Key", "Starts or stops macro recording from anywhere.")
-	UI.SetRecKeyBtn = F.makePillButton(rRec, settings.recordKey.Name, UDim2.new(1, -118, 0.5, -12), UDim2.new(0, 96, 0, 24), THEME.PillIdle)
+	local rRec = addSetRow("Start / Stop Recording Key", "Starts or stops macro recording from anywhere.", -130)
+	UI.SetRecKeyBtn = F.makePillButton(rRec, settings.recordKey.Name, UDim2.new(1, -108, 0.5, -12), UDim2.new(0, 96, 0, 24), THEME.PillIdle)
 	UI.SetRecKeyBtn.TextSize = 10
 
-	local rStop = addSetRow("Emergency Stop All Key", "Immediately halts all running macros and POS walks.")
-	UI.SetStopAllBtn = F.makePillButton(rStop, settings.stopAllKey.Name, UDim2.new(1, -118, 0.5, -12), UDim2.new(0, 96, 0, 24), THEME.PillIdle)
+	local rStop = addSetRow("Emergency Stop All Key", "Immediately halts all running macros and POS walks.", -130)
+	UI.SetStopAllBtn = F.makePillButton(rStop, settings.stopAllKey.Name, UDim2.new(1, -108, 0.5, -12), UDim2.new(0, 96, 0, 24), THEME.PillIdle)
 	UI.SetStopAllBtn.TextSize = 10
 
-	-- Loop delay
-	local rDelay = addSetRow("Default Loop Delay (ms)", "Minimum pause between macro loop cycles in milliseconds.")
+	-- CATEGORY 2: MACRO & RECORDING
+	addCategory("Macro & Recording")
+	local rDelay = addSetRow("Default Loop Delay (ms)", "Minimum pause between macro loop cycles in milliseconds.", -116)
 	UI.LoopDelayBox = Instance.new("TextBox", rDelay)
-	UI.LoopDelayBox.Position = UDim2.new(1, -104, 0.5, -12)
+	UI.LoopDelayBox.Position = UDim2.new(1, -94, 0.5, -12)
 	UI.LoopDelayBox.Size = UDim2.new(0, 82, 0, 24)
 	UI.LoopDelayBox.BackgroundColor3 = THEME.PillIdle
 	UI.LoopDelayBox.Text = tostring(settings.loopDelayMs)
@@ -2531,45 +2685,70 @@ do
 		UI.LoopDelayBox.Text = tostring(settings.loopDelayMs)
 	end)
 
-	-- Recording mouse toggles
-	local rLMB = addSetRow("Record Left Mouse Clicks", "Includes left mouse clicks as individual action rows when recording.")
+	local rLMB = addSetRow("Record Left Mouse Clicks", "Includes left mouse clicks as individual action rows when recording.", -76)
 	F.makeToggleSwitch(rLMB, settings.recordLeftClick, function(v)
 		settings.recordLeftClick = v
 		F.saveSettingsToDisk()
 	end)
 
-	local rRMB = addSetRow("Record Right Mouse Clicks", "Includes right mouse clicks as individual action rows when recording.")
+	local rRMB = addSetRow("Record Right Mouse Clicks", "Includes right mouse clicks as individual action rows when recording.", -76)
 	F.makeToggleSwitch(rRMB, settings.recordRightClick, function(v)
 		settings.recordRightClick = v
 		F.saveSettingsToDisk()
 	end)
 
-	-- Window layout & resize
-	local rOrient = addSetRow("Window Orientation", "Switches between compact Vertical and wide Horizontal two-column layouts.")
+	local rNotif = addSetRow("Macro Start/Stop Toasts", "Shows a brief toast banner whenever a macro starts or stops.", -76)
+	F.makeToggleSwitch(rNotif, settings.macroNotifications, function(v)
+		settings.macroNotifications = v
+		F.saveSettingsToDisk()
+	end)
+
+	-- CATEGORY 3: WINDOW & LAYOUT
+	addCategory("Window & Layout")
+	local rOrient = addSetRow("Window Orientation", "Switches between compact Vertical and wide Horizontal two-column layouts.", -130)
 	UI.OrientBtn = F.makePillButton(
 		rOrient,
 		settings.windowOrientation == "horizontal" and "Horizontal" or "Vertical",
-		UDim2.new(1, -118, 0.5, -12),
+		UDim2.new(1, -108, 0.5, -12),
 		UDim2.new(0, 96, 0, 24),
 		THEME.Accent
 	)
 	UI.OrientBtn.TextSize = 10
 	UI.OrientBtn.TextColor3 = THEME.AccentText
 
-	local rResize = addSetRow("Unlock Free Window Resize", "Enables 8-way edge and corner dragging to resize the hub.")
+	local rResize = addSetRow("Unlock Free Window Resize", "Enables 8-way edge/corner dragging and shows corner resize grip dots.", -76)
 	F.makeToggleSwitch(rResize, settings.windowResizeUnlocked, function(v)
 		settings.windowResizeUnlocked = v
 		F.saveSettingsToDisk()
 		if F.updateResizeHandlesVisibility then F.updateResizeHandlesVisibility() end
 	end)
 
-	local rNotif = addSetRow("Macro Start/Stop Toasts", "Shows a brief toast banner whenever a macro starts or stops.")
-	F.makeToggleSwitch(rNotif, settings.macroNotifications, function(v)
-		settings.macroNotifications = v
+	-- CATEGORY 4: VISUALS & PERFORMANCE (RESTORED TO SETTINGS)
+	addCategory("Visuals & Performance")
+	local rFps = addSetRow("FPS Optimized Mode", "Disables shadows, bloom, border rotation, and UI tweens, and throttles background ticks.", -76)
+	F.makeToggleSwitch(rFps, settings.fpsOptimized, function(v)
+		settings.fpsOptimized = v
 		F.saveSettingsToDisk()
+		if F.applyTheme then F.applyTheme() end
 	end)
 
-	local rDbg = addSetRow("Developer Debug Tab", "Reveals the Debug tab in the sidebar for live logs and diagnostics.")
+	local rBorder = addSetRow("Glowing Rotating Border", "Animates the neon accent gradient around the hub window frame.", -76)
+	F.makeToggleSwitch(rBorder, settings.glowingBorder, function(v)
+		settings.glowingBorder = v
+		F.saveSettingsToDisk()
+		if F.applyTheme then F.applyTheme() end
+	end)
+
+	local rBloom = addSetRow("Outer Neon Bloom", "Soft multi-layer outer glow around the hub window.", -76)
+	F.makeToggleSwitch(rBloom, settings.uiBloom, function(v)
+		settings.uiBloom = v
+		F.saveSettingsToDisk()
+		if F.applyTheme then F.applyTheme() end
+	end)
+
+	-- CATEGORY 5: DEVELOPER
+	addCategory("Developer")
+	local rDbg = addSetRow("Developer Debug Tab", "Reveals the Debug tab in the sidebar for live logs and diagnostics.", -76)
 	F.makeToggleSwitch(rDbg, settings.debugMenu, function(v)
 		settings.debugMenu = v
 		F.saveSettingsToDisk()
@@ -2582,7 +2761,7 @@ do
 		end
 	end)
 
-	sScroll.CanvasSize = UDim2.new(0, 0, 0, sy + 8)
+	sScroll.CanvasSize = UDim2.new(0, 0, 0, sy + 10)
 
 	-- ================= PAGE 8: DEBUG (DEV) =================
 	local dbgPage = Instance.new("Frame", vp)
@@ -2591,7 +2770,7 @@ do
 	dbgPage.Visible = false
 	UI.pages.debug = dbgPage
 
-	local dbgTop = Instance.new("Frame", dbgPage)
+	local dbgTop = regSurface3(Instance.new("Frame", dbgPage))
 	dbgTop.Position = UDim2.new(0, 14, 0, 12)
 	dbgTop.Size = UDim2.new(1, -28, 0, 34)
 	dbgTop.BackgroundColor3 = THEME.Surface
@@ -2601,9 +2780,9 @@ do
 
 	UI.DebugStatsLbl = Instance.new("TextLabel", dbgTop)
 	UI.DebugStatsLbl.Position = UDim2.new(0, 12, 0, 0)
-	UI.DebugStatsLbl.Size = UDim2.new(1, -96, 1, 0)
+	UI.DebugStatsLbl.Size = UDim2.new(1, -104, 1, 0)
 	UI.DebugStatsLbl.BackgroundTransparency = 1
-	UI.DebugStatsLbl.Text = "FPS: 60  •  Profiles: 0  •  Zones: 0"
+	UI.DebugStatsLbl.Text = "FPS: 60  •  Macros: 0  •  Zones: 0"
 	UI.DebugStatsLbl.TextXAlignment = Enum.TextXAlignment.Left
 	UI.DebugStatsLbl.TextColor3 = THEME.SubText
 	UI.DebugStatsLbl.Font = Enum.Font.Code
@@ -2615,9 +2794,9 @@ do
 		table.clear(state.debugLogs)
 		if UI.DebugLogText then UI.DebugLogText.Text = "" end
 	end)
-	F.attachInfoBadge(dbgTop, "Live event stream for macro triggers, zone transitions, and Auto Join.", -84, 10)
+	F.attachInfoBadge(dbgTop, "Live event stream for macro triggers, zone transitions, and Auto Join.", -88, 10)
 
-	local dbgCard = Instance.new("Frame", dbgPage)
+	local dbgCard = regSurface3(Instance.new("Frame", dbgPage))
 	dbgCard.Position = UDim2.new(0, 14, 0, 54)
 	dbgCard.Size = UDim2.new(1, -28, 1, -66)
 	dbgCard.BackgroundColor3 = THEME.Surface
@@ -2625,7 +2804,7 @@ do
 	F.addCorner(dbgCard, UDim.new(0, 12))
 	UI.DebugLogCard = dbgCard
 
-	local dbgScroll = Instance.new("ScrollingFrame", dbgCard)
+	local dbgScroll = regScroll3(Instance.new("ScrollingFrame", dbgCard))
 	dbgScroll.Position = UDim2.new(0, 8, 0, 8)
 	dbgScroll.Size = UDim2.new(1, -16, 1, -16)
 	dbgScroll.BackgroundTransparency = 1
@@ -2648,38 +2827,36 @@ do
 end
 
 ----------------------------------------------------------------
--- RESPONSIVE LAYOUT & 8-WAY RESIZE HANDLES
+-- RESPONSIVE LAYOUT, 8-WAY RESIZE HANDLES & VISIBLE GRIP DOTS
 ----------------------------------------------------------------
 function F.applyPageLayouts()
 	local isHoriz = (settings.windowOrientation == "horizontal")
 	if isHoriz then
-		-- Home (Macros)
 		UI.ControlsPanel.Position = UDim2.new(0, 14, 0, 12)
 		UI.ControlsPanel.Size = UDim2.new(0.42, -18, 1, -24)
 		UI.ProfilesPanel.Position = UDim2.new(0.42, 4, 0, 12)
 		UI.ProfilesPanel.Size = UDim2.new(0.58, -18, 1, -24)
-		-- POS Calc
+
 		UI.PosLeftCol.Position = UDim2.new(0, 14, 0, 12)
 		UI.PosLeftCol.Size = UDim2.new(0.44, -18, 1, -24)
 		UI.PosRightCol.Position = UDim2.new(0.44, 4, 0, 12)
 		UI.PosRightCol.Size = UDim2.new(0.56, -18, 1, -24)
-		-- Zones
+
 		UI.ZoneCreatorPanel.Position = UDim2.new(0, 14, 0, 12)
 		UI.ZoneCreatorPanel.Size = UDim2.new(0.46, -18, 1, -24)
 		UI.ZoneListPanel.Position = UDim2.new(0.46, 4, 0, 12)
 		UI.ZoneListPanel.Size = UDim2.new(0.54, -18, 1, -24)
 	else
-		-- Home (Macros)
 		UI.ControlsPanel.Position = UDim2.new(0, 14, 0, 10)
 		UI.ControlsPanel.Size = UDim2.new(1, -28, 0, 142)
 		UI.ProfilesPanel.Position = UDim2.new(0, 14, 0, 158)
 		UI.ProfilesPanel.Size = UDim2.new(1, -28, 1, -168)
-		-- POS Calc
+
 		UI.PosLeftCol.Position = UDim2.new(0, 14, 0, 10)
 		UI.PosLeftCol.Size = UDim2.new(1, -28, 0, 200)
 		UI.PosRightCol.Position = UDim2.new(0, 14, 0, 216)
 		UI.PosRightCol.Size = UDim2.new(1, -28, 1, -226)
-		-- Zones
+
 		UI.ZoneCreatorPanel.Position = UDim2.new(0, 14, 0, 10)
 		UI.ZoneCreatorPanel.Size = UDim2.new(1, -28, 0, 158)
 		UI.ZoneListPanel.Position = UDim2.new(0, 14, 0, 174)
@@ -2693,10 +2870,10 @@ do
 		{ "S",  UDim2.new(0, 8, 1, -5),  UDim2.new(1, -16, 0, 8),  0,  1 },
 		{ "W",  UDim2.new(0, -3, 0, 8),  UDim2.new(0, 8, 1, -16), -1,  0 },
 		{ "E",  UDim2.new(1, -5, 0, 8),  UDim2.new(0, 8, 1, -16),  1,  0 },
-		{ "NW", UDim2.new(0, -3, 0, -3), UDim2.new(0, 12, 0, 12), -1, -1 },
-		{ "NE", UDim2.new(1, -9, 0, -3), UDim2.new(0, 12, 0, 12),  1, -1 },
-		{ "SW", UDim2.new(0, -3, 1, -9), UDim2.new(0, 12, 0, 12), -1,  1 },
-		{ "SE", UDim2.new(1, -9, 1, -9), UDim2.new(0, 12, 0, 12),  1,  1 }
+		{ "NW", UDim2.new(0, -3, 0, -3), UDim2.new(0, 14, 0, 14), -1, -1 },
+		{ "NE", UDim2.new(1, -11, 0, -3), UDim2.new(0, 14, 0, 14),  1, -1 },
+		{ "SW", UDim2.new(0, -3, 1, -11), UDim2.new(0, 14, 0, 14), -1,  1 },
+		{ "SE", UDim2.new(1, -11, 1, -11), UDim2.new(0, 14, 0, 14),  1,  1 }
 	}
 	for _, spec in ipairs(edges) do
 		local h = Instance.new("TextButton", UI.MainFrame)
@@ -2746,11 +2923,32 @@ do
 			end
 		end))
 	end
+
+	-- Visible Bottom-Right Corner Resize Grip Dots
+	local dotOffsets = {
+		{ -9, -9 }, { -14, -9 }, { -9, -14 },
+		{ -19, -9 }, { -14, -14 }, { -9, -19 }
+	}
+	for _, off in ipairs(dotOffsets) do
+		local d = Instance.new("Frame", UI.Surface)
+		d.Size = UDim2.new(0, 3, 0, 3)
+		d.Position = UDim2.new(1, off[1], 1, off[2])
+		d.BackgroundColor3 = THEME.Accent
+		d.BackgroundTransparency = 0.2
+		d.BorderSizePixel = 0
+		d.ZIndex = 12
+		d.Visible = settings.windowResizeUnlocked
+		F.addCorner(d, UDim.new(1, 0))
+		UI.gripDots[#UI.gripDots + 1] = d
+	end
 end
 
 function F.updateResizeHandlesVisibility()
 	for _, h in ipairs(UI.resizeHandles) do
 		h.Visible = settings.windowResizeUnlocked
+	end
+	for _, d in ipairs(UI.gripDots) do
+		d.Visible = settings.windowResizeUnlocked
 	end
 end
 
@@ -2765,23 +2963,35 @@ UI.OrientBtn.MouseButton1Click:Connect(function()
 end)
 
 ----------------------------------------------------------------
--- CHARACTER & POS CALCULATOR ENGINE (WITH EDITABLE PROFILE NAMES)
+-- FIXED CHARACTER RESOLVER & POS CALCULATOR ENGINE
 ----------------------------------------------------------------
+F.addConn(player.CharacterAdded:Connect(function()
+	state.cachedRoot = nil
+	state.cachedHum = nil
+end))
+
 function F.getCharParts()
-	local now = os.clock()
-	if state.cachedRoot and state.cachedRoot.Parent and state.cachedHum and state.cachedHum.Parent then
+	if state.cachedRoot and state.cachedRoot.Parent then
+		if not state.cachedHum or not state.cachedHum.Parent then
+			local char = player.Character
+			if char then state.cachedHum = char:FindFirstChildOfClass("Humanoid") end
+		end
 		return state.cachedRoot, state.cachedHum
 	end
-	if now - state.lastScan < 0.25 then
-		return state.cachedRoot, state.cachedHum
-	end
-	state.lastScan = now
+
 	local char = player.Character
-	if char then
-		state.cachedRoot = char:FindFirstChild("HumanoidRootPart") or char.PrimaryPart
-		state.cachedHum = char:FindFirstChildOfClass("Humanoid")
-	end
-	return state.cachedRoot, state.cachedHum
+	if not char then return nil, nil end
+
+	local root = char:FindFirstChild("HumanoidRootPart")
+		or char.PrimaryPart
+		or char:FindFirstChild("UpperTorso")
+		or char:FindFirstChild("Torso")
+		or char:FindFirstChildWhichIsA("BasePart")
+	local hum = char:FindFirstChildOfClass("Humanoid")
+
+	state.cachedRoot = root
+	state.cachedHum = hum
+	return root, hum
 end
 
 function F.parseVector3(str)
@@ -2848,9 +3058,19 @@ function F.walkToPos(targetVec, profileRef, zoneId)
 	task.spawn(function()
 		local mode = state.posWalkMode
 		local preferOS = (mode == 2)
-		local path = S.Path:CreatePath({ AgentRadius = 2, AgentHeight = 5, AgentCanJump = true })
-		local ok = pcall(function() path:ComputeAsync(root.Position, targetVec) end)
-		local waypoints = (ok and path.Status == Enum.PathStatus.Success) and path:GetWaypoints() or { { Position = targetVec, Action = Enum.PathWaypointAction.Walk } }
+		local waypoints = nil
+
+		local ok = pcall(function()
+			local path = S.Path:CreatePath({ AgentRadius = 2, AgentHeight = 5, AgentCanJump = true })
+			path:ComputeAsync(root.Position, targetVec)
+			if path.Status == Enum.PathStatus.Success then
+				local wps = path:GetWaypoints()
+				if #wps > 0 then waypoints = wps end
+			end
+		end)
+		if not ok or not waypoints or #waypoints == 0 then
+			waypoints = { { Position = targetVec, Action = Enum.PathWaypointAction.Walk } }
+		end
 
 		for _, wp in ipairs(waypoints) do
 			if state.unloaded or not state.posWalking or state.posWalkId ~= myId then break end
@@ -2868,7 +3088,7 @@ function F.walkToPos(targetVec, profileRef, zoneId)
 				root, hum = F.getCharParts()
 				if not root then break end
 				local flatDelta = Vector3.new(goal.X - root.Position.X, 0, goal.Z - root.Position.Z)
-				if flatDelta.Magnitude <= 2.4 or (os.clock() - startT) > 4.5 then
+				if flatDelta.Magnitude <= 2.4 or (os.clock() - startT) > 5.0 then
 					break
 				end
 
@@ -2908,14 +3128,11 @@ function F.renamePosProfile(prof, newName)
 	local clean = string.match(tostring(newName or ""), "^%s*(.-)%s*$") or ""
 	if clean == "" or clean == prof.name then return false end
 	for _, other in ipairs(state.posProfiles) do
-		if other ~= prof and other.name == clean then
-			return false
-		end
+		if other ~= prof and other.name == clean then return false end
 	end
 	local oldName = prof.name
 	prof.name = clean
 
-	-- Sync Zones linked to this POS profile
 	for _, z in ipairs(state.zones) do
 		if z.posName == oldName then z.posName = clean end
 	end
@@ -2923,13 +3140,9 @@ function F.renamePosProfile(prof, newName)
 		state.zoneDraftPos = clean
 		if UI.ZonePosLinkBtn then UI.ZonePosLinkBtn.Text = "POS: " .. clean end
 	end
-
-	-- Sync Macro POS Walk layers linked to this POS profile
 	for _, m in pairs(state.profiles) do
 		for _, lay in ipairs(m.layers or {}) do
-			if lay.kind == "pos" and lay.posName == oldName then
-				lay.posName = clean
-			end
+			if lay.kind == "pos" and lay.posName == oldName then lay.posName = clean end
 		end
 	end
 
@@ -2958,7 +3171,6 @@ function F.refreshPosList()
 		row.BorderSizePixel = 0
 		F.addCorner(row, UDim.new(0, 10))
 
-		-- Editable Profile Name Box
 		local nameBox = Instance.new("TextBox", row)
 		nameBox.Position = UDim2.new(0, 10, 0, 4)
 		nameBox.Size = UDim2.new(1, -162, 0, 18)
@@ -2970,9 +3182,7 @@ function F.refreshPosList()
 		nameBox.TextSize = 11
 		nameBox.ClearTextOnFocus = false
 		nameBox.FocusLost:Connect(function()
-			if not F.renamePosProfile(prof, nameBox.Text) then
-				nameBox.Text = prof.name
-			end
+			if not F.renamePosProfile(prof, nameBox.Text) then nameBox.Text = prof.name end
 		end)
 
 		local coords = Instance.new("TextLabel", row)
@@ -3045,6 +3255,8 @@ UI.PosCopyBtn.MouseButton1Click:Connect(function()
 		UI.PosTargetBox.Text = txt
 		if type(setclipboard) == "function" then pcall(setclipboard, txt) end
 		F.setPosStatus("Copied current position")
+	else
+		F.setPosStatus("Character not found yet")
 	end
 end)
 
@@ -3072,7 +3284,10 @@ UI.PosSaveBtn.MouseButton1Click:Connect(function()
 		local root = F.getCharParts()
 		if root then v = root.Position end
 	end
-	if not v then return end
+	if not v then
+		F.setPosStatus("No position available to save")
+		return
+	end
 	local name = string.match(UI.PosNameBox.Text, "^%s*(.-)%s*$") or ""
 	if name == "" then name = "Profile #" .. tostring(#state.posProfiles + 1) end
 	state.posProfiles[#state.posProfiles + 1] = {
@@ -3084,10 +3299,11 @@ UI.PosSaveBtn.MouseButton1Click:Connect(function()
 	UI.PosNameBox.Text = ""
 	F.savePosProfilesToDisk()
 	F.refreshPosList()
+	F.setPosStatus("Saved POS profile: " .. name)
 end)
 
 ----------------------------------------------------------------
--- ZONES ENGINE (2D X/Z POLYGON, VISUALS, DUAL LINKS)
+-- FIXED ZONES ENGINE (2D X/Z POLYGON, VISUALS, DUAL LINKS)
 ----------------------------------------------------------------
 function F.pointInQuad2D(px, pz, corners)
 	local inside = false
@@ -3168,6 +3384,9 @@ for i = 1, 4 do
 		if root then
 			state.zoneDraftCorners[i] = root.Position - Vector3.new(0, 2.8, 0)
 			F.updateZoneDraftUI()
+			F.debugLog(string.format("Set Zone C%d at %.1f, %.1f, %.1f", i, root.Position.X, root.Position.Y, root.Position.Z))
+		elseif F.showToast then
+			F.showToast("Character not found — wait until spawned", THEME.Red, 2.2)
 		end
 	end)
 end
@@ -3196,7 +3415,7 @@ UI.ZoneMacroLinkBtn.MouseButton1Click:Connect(function()
 	if #names == 0 then state.zoneDraftMacro = nil F.updateZoneDraftUI() return end
 	local idx = 0
 	for i, n in ipairs(names) do if n == state.zoneDraftMacro then idx = i break end end
-	state.zoneDraftMacro = names[idx + 1] -- nil wraps back to None
+	state.zoneDraftMacro = names[idx + 1]
 	F.updateZoneDraftUI()
 end)
 
@@ -3210,7 +3429,14 @@ UI.ZonePosLinkBtn.MouseButton1Click:Connect(function()
 end)
 
 UI.ZoneSaveBtn.MouseButton1Click:Connect(function()
-	for i = 1, 4 do if not state.zoneDraftCorners[i] then return end end
+	for i = 1, 4 do
+		if not state.zoneDraftCorners[i] then
+			if F.showToast then
+				F.showToast("Set all 4 corners (C1–C4) before saving", THEME.Orange, 2.2)
+			end
+			return
+		end
+	end
 	local name = string.match(UI.ZoneNameBox.Text, "^%s*(.-)%s*$") or ""
 	if name == "" then name = "Zone #" .. tostring(#state.zones + 1) end
 	state.zones[#state.zones + 1] = {
@@ -3237,6 +3463,7 @@ UI.ZoneSaveBtn.MouseButton1Click:Connect(function()
 	F.saveZonesToDisk()
 	F.refreshZoneList()
 	F.rebuildZoneVisuals()
+	if F.showToast then F.showToast("Saved zone: " .. name, THEME.GreenBright, 2.0) end
 end)
 
 function F.refreshZoneList()
@@ -3306,7 +3533,7 @@ function F.refreshZoneList()
 
 		local trigBtn = F.makePillButton(card, "Trig: " .. (CFG.ZONE_TRIGGER_LABELS[z.triggerMode] or "On Enter"), UDim2.new(0, 10, 0, 34), UDim2.new(0.48, -12, 0, 24), THEME.PillIdle)
 		trigBtn.TextSize = 10
-		F.attachInfoBadge(trigBtn, "On Enter: triggers when stepping inside. Floor (In/Any): triggers on floor height change.", -14, 1)
+		F.attachInfoBadge(trigBtn, "On Enter: triggers when stepping inside. Floor (In/Any): triggers on floor height change.", -16, 5)
 		trigBtn.MouseButton1Click:Connect(function()
 			local ci = 1
 			for i, m in ipairs(CFG.ZONE_TRIGGERS) do if m == z.triggerMode then ci = i break end end
@@ -3317,7 +3544,7 @@ function F.refreshZoneList()
 
 		local exitBtn = F.makePillButton(card, z.allowFinish and "Exit: Finish" or "Exit: Stop", UDim2.new(0.5, 2, 0, 34), UDim2.new(0.5, -12, 0, 24), THEME.PillIdle)
 		exitBtn.TextSize = 10
-		F.attachInfoBadge(exitBtn, "Stop halts the linked macro immediately when leaving. Finish lets the current cycle complete.", -14, 1)
+		F.attachInfoBadge(exitBtn, "Stop halts the linked macro immediately when leaving. Finish lets the current cycle complete.", -16, 5)
 		exitBtn.MouseButton1Click:Connect(function()
 			z.allowFinish = not z.allowFinish
 			F.saveZonesToDisk()
@@ -3330,15 +3557,31 @@ function F.refreshZoneList()
 end
 
 function F.stepZones()
+	if #state.zones == 0 then return end
 	local root = F.getCharParts()
 	if not root then return end
 	local px, py, pz = root.Position.X, root.Position.Y, root.Position.Z
 	for _, z in ipairs(state.zones) do
 		if z.armed then
 			local inside = F.pointInQuad2D(px, pz, z.corners)
-			if inside and not z.active then
+			local shouldTrigger = false
+			if z.triggerMode == "enter" then
+				shouldTrigger = inside
+			elseif z.triggerMode == "floor_inside" then
+				if inside then
+					if z.baseline == nil then z.baseline = py end
+					shouldTrigger = math.abs(py - z.baseline) > 1.2
+				else
+					z.baseline = nil
+				end
+			elseif z.triggerMode == "floor_anywhere" then
+				if z.baseline == nil then z.baseline = py end
+				shouldTrigger = math.abs(py - z.baseline) > 1.2
+			end
+
+			if shouldTrigger and not z.active then
 				z.active = true
-				F.debugLog("Zone entered: " .. z.name)
+				F.debugLog("Zone triggered: " .. z.name)
 				if z.posName then
 					for _, p in ipairs(state.posProfiles) do
 						if p.name == z.posName then F.walkToPos(p.pos, p, z.id) break end
@@ -3348,7 +3591,7 @@ function F.stepZones()
 					F.startMacro(z.macroName)
 				end
 				F.rebuildZoneVisuals()
-			elseif not inside and z.active then
+			elseif not shouldTrigger and z.active then
 				z.active = false
 				if state.posActiveZoneId == z.id then F.stopPosWalk("Exited zone") end
 				if z.macroName and state.profiles[z.macroName] then
@@ -3365,7 +3608,7 @@ function F.stepZones()
 end
 
 ----------------------------------------------------------------
--- AUTO JOIN ENGINE (ANY COURT "JOIN SPOT", IGNORES "LEAVE SPOT")
+-- LAG-FREE EVENT-DRIVEN AUTO JOIN ENGINE (ZERO FPS DROP)
 ----------------------------------------------------------------
 UI.AutoJoinDelayBox.FocusLost:Connect(function()
 	local v = tonumber(UI.AutoJoinDelayBox.Text)
@@ -3388,29 +3631,75 @@ UI.AutoJoinKeyBtn.MouseButton1Click:Connect(function()
 	UI.AutoJoinKeyBtn.BackgroundColor3 = THEME.Orange
 end)
 
-function F.findJoinSpotGui()
-	for _, desc in ipairs(playerGui:GetDescendants()) do
-		if (desc:IsA("TextLabel") or desc:IsA("TextButton")) and desc.Visible then
-			local txt = string.lower(desc.Text or "")
-			if string.find(txt, "leave spot", 1, true) then
-				return nil, true -- On spot already; never leave
+local function isSpotText(txt)
+	if type(txt) ~= "string" or #txt == 0 or #txt > 64 then return false end
+	local low = string.lower(txt)
+	return string.find(low, "join spot", 1, true) ~= nil or string.find(low, "leave spot", 1, true) ~= nil
+end
+
+local function watchCandidateGui(obj)
+	if not (obj:IsA("TextLabel") or obj:IsA("TextButton")) then return end
+	if isSpotText(obj.Text) then
+		state.autoJoinCache[obj] = true
+	end
+	obj:GetPropertyChangedSignal("Text"):Connect(function()
+		if state.unloaded then return end
+		if isSpotText(obj.Text) then
+			state.autoJoinCache[obj] = true
+		else
+			state.autoJoinCache[obj] = nil
+		end
+	end)
+end
+
+function F.ensureAutoJoinCache()
+	if state.autoJoinCacheBuilt then return end
+	state.autoJoinCacheBuilt = true
+	task.spawn(function()
+		for _, desc in ipairs(playerGui:GetDescendants()) do
+			if state.unloaded then return end
+			if desc:IsA("TextLabel") or desc:IsA("TextButton") then
+				watchCandidateGui(desc)
 			end
-			if string.find(txt, "join spot", 1, true) then
-				-- Confirm all ancestor frames & ScreenGui are visible
-				local okVis = true
-				local cur = desc.Parent
-				while cur and cur ~= playerGui do
-					if cur:IsA("GuiObject") and not cur.Visible then okVis = false break end
-					if cur:IsA("LayerCollector") and not cur.Enabled then okVis = false break end
-					cur = cur.Parent
-				end
-				if okVis then
-					return desc, false
-				end
+		end
+	end)
+	F.addConn(playerGui.DescendantAdded:Connect(function(desc)
+		if state.unloaded then return end
+		if desc:IsA("TextLabel") or desc:IsA("TextButton") then
+			watchCandidateGui(desc)
+		end
+	end))
+	F.addConn(playerGui.DescendantRemoving:Connect(function(desc)
+		state.autoJoinCache[desc] = nil
+	end))
+end
+
+local function isGuiChainVisible(obj)
+	if not obj or not obj.Parent or not obj.Visible then return false end
+	local cur = obj.Parent
+	while cur and cur ~= playerGui do
+		if cur:IsA("GuiObject") and not cur.Visible then return false end
+		if cur:IsA("LayerCollector") and not cur.Enabled then return false end
+		cur = cur.Parent
+	end
+	return cur == playerGui
+end
+
+function F.findJoinSpotGui()
+	local foundJoin = nil
+	for obj in pairs(state.autoJoinCache) do
+		if not obj or not obj.Parent then
+			state.autoJoinCache[obj] = nil
+		elseif isGuiChainVisible(obj) then
+			local low = string.lower(obj.Text or "")
+			if string.find(low, "leave spot", 1, true) then
+				return nil, true
+			elseif not foundJoin and string.find(low, "join spot", 1, true) then
+				foundJoin = obj
 			end
 		end
 	end
-	return nil, false
+	return foundJoin, false
 end
 
 function F.triggerAutoJoin(targetGui)
@@ -3447,6 +3736,7 @@ end
 
 function F.stepAutoJoin()
 	if not settings.autoJoinEnabled then return end
+	if not state.autoJoinCacheBuilt then F.ensureAutoJoinCache() end
 	local now = os.clock()
 	if now < state.autoJoinCooldownUntil then return end
 
@@ -3460,9 +3750,7 @@ function F.stepAutoJoin()
 	end
 
 	if joinLbl then
-		if state.autoJoinSeenAt == 0 then
-			state.autoJoinSeenAt = now
-		end
+		if state.autoJoinSeenAt == 0 then state.autoJoinSeenAt = now end
 		local elapsed = now - state.autoJoinSeenAt
 		local delaySec = tonumber(settings.autoJoinDelaySec) or 0
 		if elapsed >= delaySec then
@@ -3478,7 +3766,7 @@ function F.stepAutoJoin()
 	end
 end
 -- ============================================================================
--- PART 4 OF 4: TG Macro Layers, Editable Names, Toast Fix, Theme, Keys & Boot
+-- PART 4 OF 4: TG Macro Layers, Delays/Amount Box, Theme/FPS, Keys & Boot
 -- ============================================================================
 
 ----------------------------------------------------------------
@@ -3492,7 +3780,8 @@ function F.showToast(msg, accentCol, duration)
 
 	local col = accentCol or THEME.Accent
 	local dur = duration or 3.2
-	local width = math.clamp((#msg * 7.2) + 46, 220, 500)
+	local plain = tostring(msg):gsub("<[^>]+>", "")
+	local width = math.clamp((#plain * 7.4) + 52, 220, 520)
 
 	local outer = Instance.new("Frame", UI.ScreenGui)
 	outer.Name = "HubToast"
@@ -3541,54 +3830,102 @@ function F.showToast(msg, accentCol, duration)
 	bar.ZIndex = 82
 	F.addCorner(bar, UDim.new(1, 0))
 
-	F.tweenProp(outer, { Position = UDim2.new(0.5, 0, 0, 18) }, 0.25, Enum.EasingStyle.Back, Enum.EasingDirection.Out)
-	F.tweenProp(bar, { Size = UDim2.new(0, 0, 0, 2) }, dur, Enum.EasingStyle.Linear, Enum.EasingDirection.Out)
+	if settings.fpsOptimized then
+		outer.Position = UDim2.new(0.5, 0, 0, 18)
+	else
+		F.tweenProp(outer, { Position = UDim2.new(0.5, 0, 0, 18) }, 0.25, Enum.EasingStyle.Back, Enum.EasingDirection.Out)
+		F.tweenProp(bar, { Size = UDim2.new(0, 0, 0, 2) }, dur, Enum.EasingStyle.Linear, Enum.EasingDirection.Out)
+	end
 
 	task.delay(dur, function()
 		if outer and outer.Parent then
-			local outT = F.tweenProp(outer, { Position = UDim2.new(0.5, 0, 0, -48) }, 0.2, Enum.EasingStyle.Quad, Enum.EasingDirection.In)
-			task.delay(outT and 0.21 or 0.02, function()
-				if outer and outer.Parent then pcall(function() outer:Destroy() end) end
-			end)
+			if settings.fpsOptimized then
+				pcall(function() outer:Destroy() end)
+			else
+				local outT = F.tweenProp(outer, { Position = UDim2.new(0.5, 0, 0, -48) }, 0.2, Enum.EasingStyle.Quad, Enum.EasingDirection.In)
+				task.delay(outT and 0.21 or 0.02, function()
+					if outer and outer.Parent then pcall(function() outer:Destroy() end) end
+				end)
+			end
 		end
 	end)
 end
 
 ----------------------------------------------------------------
--- THEME APPLIER & TAB SWITCHER
+-- FULL THEME & FPS OPTIMIZED APPLIER + TAB SWITCHER
 ----------------------------------------------------------------
 function F.applyTheme()
+	local fpsOpt = settings.fpsOptimized
+
 	UI.Title.Text = string.format('Chicken Wing Burger <font color="%s">Hub</font>', F.colorToHex(THEME.Accent))
 	UI.Surface.BackgroundColor3 = THEME.Bg
-	UI.TopGlow.BackgroundColor3 = THEME.Accent
+	UI.Surface.BackgroundTransparency = fpsOpt and 0 or 0.05
+
+	-- Drop shadows, top glow, bloom & border rotation
+	if UI.ShadowOuter then UI.ShadowOuter.Visible = not fpsOpt end
+	if UI.ShadowMid then UI.ShadowMid.Visible = not fpsOpt end
+	if UI.TopGlow then
+		UI.TopGlow.BackgroundColor3 = THEME.Accent
+		UI.TopGlow.Visible = not fpsOpt
+	end
+
 	UI.HeaderLine.BackgroundColor3 = THEME.Accent
 	UI.BrandDivider.BackgroundColor3 = THEME.Accent
 	UI.FooterLine.BackgroundColor3 = THEME.Accent
 	UI.SidebarDivider.BackgroundColor3 = THEME.Accent
 	UI.SidebarFooterLine.BackgroundColor3 = THEME.Accent
 	UI.ActiveTabBar.BackgroundColor3 = THEME.Accent
+	UI.ActiveTabIndicator.BackgroundColor3 = THEME.Card
 	UI.AvatarRing.BackgroundColor3 = THEME.Accent
+	UI.AvatarCircle.BackgroundColor3 = THEME.Card
 
 	UI.BgGradient.Color = ColorSequence.new({
 		ColorSequenceKeypoint.new(0, THEME.BgTop),
 		ColorSequenceKeypoint.new(0.5, THEME.BgMid),
 		ColorSequenceKeypoint.new(1, THEME.BgBot)
 	})
+	UI.BgGradient.Enabled = not fpsOpt
+
 	UI.BorderGradient.Color = ColorSequence.new({
 		ColorSequenceKeypoint.new(0, THEME.Accent),
 		ColorSequenceKeypoint.new(0.5, THEME.Accent2),
 		ColorSequenceKeypoint.new(1, THEME.Accent)
 	})
-	UI.BorderFrame.BackgroundColor3 = settings.glowingBorder and Color3.new(1, 1, 1) or THEME.Stroke
-	UI.BorderGradient.Enabled = settings.glowingBorder
+	local showGlowBorder = settings.glowingBorder and not fpsOpt
+	UI.BorderFrame.BackgroundColor3 = showGlowBorder and Color3.new(1, 1, 1) or THEME.Stroke
+	UI.BorderGradient.Enabled = showGlowBorder
 
 	for i, layer in ipairs(UI.bloomLayers) do
-		layer.Visible = settings.uiBloom and not settings.fpsOptimized
+		layer.Visible = settings.uiBloom and not fpsOpt
 		if UI.bloomGradients[i] then
 			UI.bloomGradients[i].Color = UI.BorderGradient.Color
 		end
 	end
 
+	-- Sync all registered surfaces, rows, scrollbars, categories, grip dots & badges
+	for _, card in ipairs(UI.surfaceCards) do
+		if card and card.Parent then card.BackgroundColor3 = THEME.Surface end
+	end
+	for _, row in ipairs(UI.rowCards) do
+		if row and row.Parent then row.BackgroundColor3 = THEME.Row end
+	end
+	for _, sf in ipairs(UI.scrollFrames) do
+		if sf and sf.Parent then sf.ScrollBarImageColor3 = THEME.Accent end
+	end
+	for _, lbl in ipairs(UI.categoryLabels) do
+		if lbl and lbl.Parent then lbl.TextColor3 = THEME.Accent end
+	end
+	for _, dot in ipairs(UI.gripDots) do
+		if dot and dot.Parent then dot.BackgroundColor3 = THEME.Accent end
+	end
+	for _, b in ipairs(UI.infoBadges) do
+		if b and b.Parent then
+			b.BackgroundColor3 = THEME.PillIdle
+			b.TextColor3 = THEME.SubText
+		end
+	end
+
+	-- Accent buttons
 	UI.SaveBtnGrad.Color = ColorSequence.new({
 		ColorSequenceKeypoint.new(0, THEME.Accent),
 		ColorSequenceKeypoint.new(1, THEME.Accent2)
@@ -3598,7 +3935,24 @@ function F.applyTheme()
 	UI.PosSaveBtn.TextColor3 = THEME.AccentText
 	UI.ZoneSaveBtn.BackgroundColor3 = THEME.Accent
 	UI.ZoneSaveBtn.TextColor3 = THEME.AccentText
+	if UI.ThemeModeBtn then
+		UI.ThemeModeBtn.BackgroundColor3 = THEME.Accent
+		UI.ThemeModeBtn.TextColor3 = THEME.AccentText
+	end
+	if UI.OrientBtn then
+		UI.OrientBtn.BackgroundColor3 = THEME.Accent
+		UI.OrientBtn.TextColor3 = THEME.AccentText
+	end
+	if UI.AutoJoinModeBtn then
+		UI.AutoJoinModeBtn.BackgroundColor3 = THEME.Accent
+		UI.AutoJoinModeBtn.TextColor3 = THEME.AccentText
+	end
+	if UI.ZoneMasterVisBtn then
+		UI.ZoneMasterVisBtn.BackgroundColor3 = settings.zoneVisualsMaster and THEME.Accent or THEME.PillIdle
+		UI.ZoneMasterVisBtn.TextColor3 = settings.zoneVisualsMaster and THEME.AccentText or THEME.SubText
+	end
 
+	if F.syncPickerVisuals then F.syncPickerVisuals() end
 	for _, fn in ipairs(UI.toggleRefreshers) do pcall(fn) end
 	if F.refreshProfilesUI then F.refreshProfilesUI() end
 	if F.refreshPosList then F.refreshPosList() end
@@ -3630,12 +3984,17 @@ end
 function F.setMinimized(minState)
 	state.isMinimized = minState
 	if minState then
-		local t = F.tweenProp(UI.MainScale, { Scale = 0 }, 0.18, Enum.EasingStyle.Back, Enum.EasingDirection.In)
-		task.delay(t and 0.19 or 0.02, function()
-			if state.isMinimized and UI.MainFrame then
-				UI.MainFrame.Visible = false
-			end
-		end)
+		if settings.fpsOptimized then
+			UI.MainScale.Scale = 0
+			UI.MainFrame.Visible = false
+		else
+			local t = F.tweenProp(UI.MainScale, { Scale = 0 }, 0.18, Enum.EasingStyle.Back, Enum.EasingDirection.In)
+			task.delay(t and 0.19 or 0.02, function()
+				if state.isMinimized and UI.MainFrame then
+					UI.MainFrame.Visible = false
+				end
+			end)
+		end
 		F.showToast(
 			string.format('Hub minimized  •  Press <font color="%s">[%s]</font> to reopen', F.colorToHex(THEME.Accent), settings.toggleGuiKey.Name),
 			THEME.Accent,
@@ -3643,8 +4002,12 @@ function F.setMinimized(minState)
 		)
 	else
 		UI.MainFrame.Visible = true
-		UI.MainScale.Scale = 0.88
-		F.tweenProp(UI.MainScale, { Scale = 1 }, 0.22, Enum.EasingStyle.Back, Enum.EasingDirection.Out)
+		if settings.fpsOptimized then
+			UI.MainScale.Scale = 1
+		else
+			UI.MainScale.Scale = 0.88
+			F.tweenProp(UI.MainScale, { Scale = 1 }, 0.22, Enum.EasingStyle.Back, Enum.EasingDirection.Out)
+		end
 	end
 end
 
@@ -3653,7 +4016,7 @@ UI.MinBtn.MouseButton1Click:Connect(function()
 end)
 
 ----------------------------------------------------------------
--- MACRO RECORDING, PLAYBACK & TG MACRO ACTION LAYERS
+-- MACRO RECORDING, PLAYBACK, AMOUNT BOX & LAYER DELAYS
 ----------------------------------------------------------------
 function F.updateRecordUI()
 	if state.isRecording then
@@ -3673,7 +4036,7 @@ function F.updateRecordUI()
 		UI.StatusHalo.BackgroundColor3 = THEME.SubText
 		F.tweenProp(UI.RecordBtn, { Size = UDim2.new(1, 0, 1, 0) }, 0.16)
 		F.tweenProp(UI.PauseScale, { Scale = 0 }, 0.14)
-		task.delay(0.15, function()
+		task.delay(settings.fpsOptimized and 0 or 0.15, function()
 			if not state.isRecording then UI.PauseBtn.Visible = false end
 		end)
 	end
@@ -3730,6 +4093,7 @@ UI.SaveBtn.MouseButton1Click:Connect(function()
 		key = state.selectedKey or Enum.KeyCode.F6,
 		mode = "loop",
 		repeatCount = 3,
+		layerDelayMs = 0,
 		waitEnabled = false,
 		waitMs = 500,
 		layers = layers,
@@ -3755,7 +4119,6 @@ function F.renameMacroProfile(oldName, newName)
 	state.profiles[oldName] = nil
 	if state.expandedMacroName == oldName then state.expandedMacroName = clean end
 
-	-- Sync Zones linked to this macro
 	for _, z in ipairs(state.zones) do
 		if z.macroName == oldName then z.macroName = clean end
 	end
@@ -3785,7 +4148,7 @@ function F.stopMacro(name)
 end
 
 function F.stopAllMacros()
-	for name, p in pairs(state.profiles) do
+	for _, p in pairs(state.profiles) do
 		if p.running then
 			p.running = false
 			p.stopAfterCycle = false
@@ -3838,26 +4201,29 @@ function F.startMacro(name)
 		local cycles = 0
 		while not state.unloaded and p.running and p.runId == myRun do
 			cycles += 1
-			for _, lay in ipairs(p.layers or {}) do
-				if state.unloaded or not p.running or p.runId ~= myRun then break end
-				if lay.kind == "pos" and lay.timing == "before" then
-					F.executeActionLayer(lay, vim)
-				end
-			end
-			for _, lay in ipairs(p.layers or {}) do
-				if state.unloaded or not p.running or p.runId ~= myRun then break end
-				if not (lay.kind == "pos" and (lay.timing == "before" or lay.timing == "after")) then
-					F.executeActionLayer(lay, vim)
-				end
-			end
-			for _, lay in ipairs(p.layers or {}) do
-				if state.unloaded or not p.running or p.runId ~= myRun then break end
-				if lay.kind == "pos" and lay.timing == "after" then
-					F.executeActionLayer(lay, vim)
+			local extraLayerDelay = math.max(0, (tonumber(p.layerDelayMs) or 0) / 1000)
+
+			local function runStep(lay)
+				F.executeActionLayer(lay, vim)
+				if extraLayerDelay > 0 and lay.kind ~= "wait" and p.running and p.runId == myRun then
+					task.wait(extraLayerDelay)
 				end
 			end
 
-			if p.stopAfterCycle or p.mode == "single" or (p.mode == "amount" and cycles >= (p.repeatCount or 1)) then
+			for _, lay in ipairs(p.layers or {}) do
+				if state.unloaded or not p.running or p.runId ~= myRun then break end
+				if lay.kind == "pos" and lay.timing == "before" then runStep(lay) end
+			end
+			for _, lay in ipairs(p.layers or {}) do
+				if state.unloaded or not p.running or p.runId ~= myRun then break end
+				if not (lay.kind == "pos" and (lay.timing == "before" or lay.timing == "after")) then runStep(lay) end
+			end
+			for _, lay in ipairs(p.layers or {}) do
+				if state.unloaded or not p.running or p.runId ~= myRun then break end
+				if lay.kind == "pos" and lay.timing == "after" then runStep(lay) end
+			end
+
+			if p.stopAfterCycle or p.mode == "single" or (p.mode == "amount" and cycles >= math.max(1, tonumber(p.repeatCount) or 1)) then
 				break
 			end
 			local pauseMs = p.waitEnabled and (p.waitMs or 500) or settings.loopDelayMs
@@ -3897,8 +4263,9 @@ function F.refreshProfilesUI()
 	for _, name in ipairs(names) do
 		local p = state.profiles[name]
 		local expanded = (state.expandedMacroName == name)
+		local isAmount = (p.mode == "amount")
 		local layerCount = #(p.layers or {})
-		local cardH = expanded and (78 + math.max(1, layerCount) * 30 + 34) or 46
+		local cardH = expanded and (108 + math.max(1, layerCount) * 30 + 10) or 46
 
 		local card = Instance.new("Frame", UI.ProfileScroll)
 		card.Position = UDim2.new(0, 0, 0, y)
@@ -3907,10 +4274,12 @@ function F.refreshProfilesUI()
 		card.BorderSizePixel = 0
 		F.addCorner(card, UDim.new(0, 10))
 
+		local rightCtrlW = isAmount and 216 or 184
+
 		-- Editable Macro Name
 		local nameBox = Instance.new("TextBox", card)
 		nameBox.Position = UDim2.new(0, 10, 0, 6)
-		nameBox.Size = UDim2.new(1, -186, 0, 18)
+		nameBox.Size = UDim2.new(1, -(rightCtrlW + 14), 0, 18)
 		nameBox.BackgroundTransparency = 1
 		nameBox.Text = name
 		nameBox.TextXAlignment = Enum.TextXAlignment.Left
@@ -3919,14 +4288,12 @@ function F.refreshProfilesUI()
 		nameBox.TextSize = 11
 		nameBox.ClearTextOnFocus = false
 		nameBox.FocusLost:Connect(function()
-			if not F.renameMacroProfile(name, nameBox.Text) then
-				nameBox.Text = name
-			end
+			if not F.renameMacroProfile(name, nameBox.Text) then nameBox.Text = name end
 		end)
 
 		local sub = Instance.new("TextLabel", card)
 		sub.Position = UDim2.new(0, 10, 0, 24)
-		sub.Size = UDim2.new(1, -186, 0, 14)
+		sub.Size = UDim2.new(1, -(rightCtrlW + 14), 0, 14)
 		sub.BackgroundTransparency = 1
 		sub.Text = string.format("%d layers  •  %s", layerCount, string.upper(p.mode or "loop"))
 		sub.TextXAlignment = Enum.TextXAlignment.Left
@@ -3934,7 +4301,7 @@ function F.refreshProfilesUI()
 		sub.Font = Enum.Font.GothamMedium
 		sub.TextSize = 10
 
-		local expBtn = F.makePillButton(card, expanded and "▲" or "▼", UDim2.new(1, -172, 0, 11), UDim2.new(0, 24, 0, 24), THEME.PillIdle)
+		local expBtn = F.makePillButton(card, expanded and "▲" or "▼", UDim2.new(1, -rightCtrlW, 0, 11), UDim2.new(0, 24, 0, 24), THEME.PillIdle)
 		expBtn.TextSize = 10
 		expBtn.MouseButton1Click:Connect(function()
 			state.expandedMacroName = expanded and nil or name
@@ -3944,8 +4311,8 @@ function F.refreshProfilesUI()
 		local keyBtn = F.makePillButton(
 			card,
 			(state.bindingTarget == "profileKey" and state.bindingProfileName == name) and "..." or F.keyLabel(p.key),
-			UDim2.new(1, -144, 0, 11),
-			UDim2.new(0, 44, 0, 24),
+			UDim2.new(1, -(rightCtrlW - 28), 0, 11),
+			UDim2.new(0, 42, 0, 24),
 			(state.bindingTarget == "profileKey" and state.bindingProfileName == name) and THEME.Orange or THEME.PillIdle
 		)
 		keyBtn.TextSize = 10
@@ -3955,19 +4322,51 @@ function F.refreshProfilesUI()
 			F.refreshProfilesUI()
 		end)
 
-		local playBtn = F.makePillButton(card, p.running and "Stop" or "Play", UDim2.new(1, -96, 0, 11), UDim2.new(0, 44, 0, 24), p.running and THEME.Red or THEME.Green)
+		local playBtn = F.makePillButton(card, p.running and "Stop" or "Play", UDim2.new(1, -(rightCtrlW - 74), 0, 11), UDim2.new(0, 42, 0, 24), p.running and THEME.Red or THEME.Green)
 		playBtn.TextSize = 10
 		playBtn.MouseButton1Click:Connect(function()
 			if p.running then F.stopMacro(name) else F.startMacro(name) end
 		end)
 
-		local modeBtn = F.makePillButton(card, p.mode == "single" and "1x" or (p.mode == "amount" and (tostring(p.repeatCount) .. "x") or "∞"), UDim2.new(1, -48, 0, 11), UDim2.new(0, 22, 0, 24), THEME.PillIdle)
+		local modeX = isAmount and -86 or -54
+		local modeBtn = F.makePillButton(
+			card,
+			p.mode == "single" and "1x" or (isAmount and "Amt" or "∞"),
+			UDim2.new(1, modeX, 0, 11),
+			UDim2.new(0, 28, 0, 24),
+			isAmount and THEME.Accent or THEME.PillIdle
+		)
 		modeBtn.TextSize = 10
+		if isAmount then modeBtn.TextColor3 = THEME.AccentText end
+		F.attachDelayedTooltip(modeBtn, "Cycles run mode: Infinite Loop (∞), Single Run (1x), or Custom Amount (Amt).")
 		modeBtn.MouseButton1Click:Connect(function()
 			p.mode = (p.mode == "loop") and "single" or ((p.mode == "single") and "amount" or "loop")
 			F.saveProfilesToDisk()
 			F.refreshProfilesUI()
 		end)
+
+		-- Editable Cycle Count Box when Mode == Amount
+		if isAmount then
+			local amtBox = Instance.new("TextBox", card)
+			amtBox.Position = UDim2.new(1, -55, 0, 11)
+			amtBox.Size = UDim2.new(0, 29, 0, 24)
+			amtBox.BackgroundColor3 = THEME.Surface
+			amtBox.Text = tostring(p.repeatCount or 3)
+			amtBox.PlaceholderText = "3"
+			amtBox.TextColor3 = THEME.Text
+			amtBox.Font = Enum.Font.GothamBold
+			amtBox.TextSize = 10
+			amtBox.BorderSizePixel = 0
+			F.addCorner(amtBox, UDim.new(1, 0))
+			amtBox.FocusLost:Connect(function()
+				local v = tonumber(amtBox.Text)
+				if v then
+					p.repeatCount = math.clamp(math.floor(v), 1, 9999)
+					F.saveProfilesToDisk()
+				end
+				amtBox.Text = tostring(p.repeatCount)
+			end)
+		end
 
 		local delBtn = F.makePillButton(card, "×", UDim2.new(1, -24, 0, 11), UDim2.new(0, 20, 0, 24), THEME.Red)
 		delBtn.TextSize = 12
@@ -3979,9 +4378,11 @@ function F.refreshProfilesUI()
 			F.refreshProfilesUI()
 		end)
 
-		-- Expanded TG Macro-Style Action Layer Rows
+		-- Expanded TG Macro-Style Action Layers + Per-Macro Key/Layer Delay Bar
 		if expanded then
 			local ly = 48
+
+			-- Row A: + POS Walk  |  + Wait (250ms)
 			local addPosBtn = F.makePillButton(card, "+ POS Walk", UDim2.new(0, 10, 0, ly), UDim2.new(0.48, -12, 0, 22), THEME.Accent)
 			addPosBtn.TextSize = 10
 			addPosBtn.TextColor3 = THEME.AccentText
@@ -4001,6 +4402,48 @@ function F.refreshProfilesUI()
 			end)
 
 			ly += 28
+
+			-- Row B: Delay Between Keys / Layers (ms)
+			local delayBar = Instance.new("Frame", card)
+			delayBar.Position = UDim2.new(0, 10, 0, ly)
+			delayBar.Size = UDim2.new(1, -20, 0, 24)
+			delayBar.BackgroundColor3 = THEME.Surface
+			delayBar.BorderSizePixel = 0
+			F.addCorner(delayBar, UDim.new(0, 7))
+
+			local dLbl = Instance.new("TextLabel", delayBar)
+			dLbl.Position = UDim2.new(0, 8, 0, 0)
+			dLbl.Size = UDim2.new(1, -86, 1, 0)
+			dLbl.BackgroundTransparency = 1
+			dLbl.Text = "Delay Between Keys / Layers (ms):"
+			dLbl.TextXAlignment = Enum.TextXAlignment.Left
+			dLbl.TextColor3 = THEME.SubText
+			dLbl.Font = Enum.Font.GothamSemibold
+			dLbl.TextSize = 10
+
+			local dBox = Instance.new("TextBox", delayBar)
+			dBox.Position = UDim2.new(1, -68, 0.5, -9)
+			dBox.Size = UDim2.new(0, 62, 0, 18)
+			dBox.BackgroundColor3 = THEME.PillIdle
+			dBox.Text = tostring(p.layerDelayMs or 0)
+			dBox.PlaceholderText = "0"
+			dBox.TextColor3 = THEME.Text
+			dBox.Font = Enum.Font.Code
+			dBox.TextSize = 10
+			dBox.BorderSizePixel = 0
+			F.addCorner(dBox, UDim.new(1, 0))
+			dBox.FocusLost:Connect(function()
+				local v = tonumber(dBox.Text)
+				if v then
+					p.layerDelayMs = math.clamp(math.floor(v), 0, 60000)
+					F.saveProfilesToDisk()
+				end
+				dBox.Text = tostring(p.layerDelayMs or 0)
+			end)
+
+			ly += 30
+
+			-- Individual Action Layer Rows
 			for i, lay in ipairs(p.layers) do
 				local lRow = Instance.new("Frame", card)
 				lRow.Position = UDim2.new(0, 10, 0, ly)
@@ -4046,11 +4489,48 @@ function F.refreshProfilesUI()
 						F.saveProfilesToDisk()
 						F.refreshProfilesUI()
 					end)
+				elseif lay.kind == "wait" then
+					local wLbl = Instance.new("TextLabel", lRow)
+					wLbl.Position = UDim2.new(0, 8, 0, 0)
+					wLbl.Size = UDim2.new(0, 56, 1, 0)
+					wLbl.BackgroundTransparency = 1
+					wLbl.Text = string.format("%d. Wait", i)
+					wLbl.TextXAlignment = Enum.TextXAlignment.Left
+					wLbl.TextColor3 = THEME.SubText
+					wLbl.Font = Enum.Font.Code
+					wLbl.TextSize = 10
+
+					local wBox = Instance.new("TextBox", lRow)
+					wBox.Position = UDim2.new(0, 66, 0.5, -9)
+					wBox.Size = UDim2.new(0, 54, 0, 18)
+					wBox.BackgroundColor3 = THEME.PillIdle
+					wBox.Text = tostring(lay.waitMs or 0)
+					wBox.TextColor3 = THEME.Text
+					wBox.Font = Enum.Font.Code
+					wBox.TextSize = 10
+					wBox.BorderSizePixel = 0
+					F.addCorner(wBox, UDim.new(1, 0))
+					wBox.FocusLost:Connect(function()
+						local v = tonumber(wBox.Text)
+						if v then
+							lay.waitMs = math.clamp(math.floor(v), 0, 600000)
+							F.saveProfilesToDisk()
+						end
+						wBox.Text = tostring(lay.waitMs or 0)
+					end)
+
+					local msLbl = Instance.new("TextLabel", lRow)
+					msLbl.Position = UDim2.new(0, 124, 0, 0)
+					msLbl.Size = UDim2.new(0, 24, 1, 0)
+					msLbl.BackgroundTransparency = 1
+					msLbl.Text = "ms"
+					msLbl.TextXAlignment = Enum.TextXAlignment.Left
+					msLbl.TextColor3 = THEME.SubText
+					msLbl.Font = Enum.Font.Code
+					msLbl.TextSize = 10
 				else
 					local desc = ""
-					if lay.kind == "wait" then
-						desc = string.format("Wait  %dms", lay.waitMs or 0)
-					elseif lay.kind == "key" then
+					if lay.kind == "key" then
 						desc = string.format("Key %s  %s", lay.keyCode and lay.keyCode.Name or "?", lay.isDown and "DOWN" or "UP")
 					elseif lay.kind == "mouse" then
 						desc = string.format("Mouse %s  %s", (lay.button == 1) and "RMB" or "LMB", lay.isDown and "DOWN" or "UP")
@@ -4066,7 +4546,6 @@ function F.refreshProfilesUI()
 					dl.TextSize = 10
 				end
 
-				-- ▲ / ▼ Reorder + × Delete
 				local upBtn = F.makePillButton(lRow, "▲", UDim2.new(1, -66, 0.5, -9), UDim2.new(0, 18, 0, 18), THEME.PillIdle, true)
 				upBtn.TextSize = 9
 				upBtn.MouseButton1Click:Connect(function()
@@ -4126,7 +4605,6 @@ end)
 F.addConn(S.UIS.InputBegan:Connect(function(input, gp)
 	if state.unloaded or not state.authenticated then return end
 
-	-- Active keybind capture
 	if input.UserInputType == Enum.UserInputType.Keyboard and input.KeyCode ~= Enum.KeyCode.Unknown then
 		local kc = input.KeyCode
 		if state.posBindTarget then
@@ -4190,7 +4668,6 @@ F.addConn(S.UIS.InputBegan:Connect(function(input, gp)
 			return
 		end
 
-		-- Record key down
 		if state.isRecording and not state.isPaused then
 			local now = os.clock()
 			state.pendingEvents[#state.pendingEvents + 1] = {
@@ -4202,7 +4679,6 @@ F.addConn(S.UIS.InputBegan:Connect(function(input, gp)
 			return
 		end
 
-		-- Trigger bound POS profiles
 		for _, posP in ipairs(state.posProfiles) do
 			if posP.key == kc then
 				if state.posWalking and state.posActiveProfile == posP then
@@ -4214,7 +4690,6 @@ F.addConn(S.UIS.InputBegan:Connect(function(input, gp)
 			end
 		end
 
-		-- Trigger bound Macros
 		for mName, mData in pairs(state.profiles) do
 			if mData.key == kc then
 				if mData.running then F.stopMacro(mName) else F.startMacro(mName) end
@@ -4267,7 +4742,7 @@ F.addConn(S.UIS.InputEnded:Connect(function(input)
 end))
 
 ----------------------------------------------------------------
--- MAIN HEARTBEAT / RENDER LOOP, UNLOAD & BOOT
+-- MAIN RENDER LOOP (PCALL-SAFE & FPS-THROTTLED), UNLOAD & BOOT
 ----------------------------------------------------------------
 function F.unloadScript()
 	if state.unloaded then return end
@@ -4295,7 +4770,7 @@ local lastSlowTick = 0
 F.addConn(S.Run.RenderStepped:Connect(function(dt)
 	if state.unloaded then return end
 
-	-- Rotate glowing border & bloom
+	-- Border & bloom rotation (disabled in FPS Optimized Mode)
 	if settings.glowingBorder and not settings.fpsOptimized and UI.MainFrame.Visible then
 		state.borderAngle = (state.borderAngle + (dt * 42)) % 360
 		UI.BorderGradient.Rotation = state.borderAngle
@@ -4304,11 +4779,12 @@ F.addConn(S.Run.RenderStepped:Connect(function(dt)
 		end
 	end
 
-	-- FPS counter + throttled 10Hz updates (POS coords, Zones, Auto Join, Debug stats)
+	-- Throttled tick (10Hz normal, 4Hz in FPS Optimized Mode)
 	state.fpsAccum += dt
 	state.fpsFrames += 1
 	local now = os.clock()
-	if (now - lastSlowTick) >= 0.1 then
+	local tickRate = settings.fpsOptimized and 0.25 or 0.1
+	if (now - lastSlowTick) >= tickRate then
 		lastSlowTick = now
 		if state.fpsAccum >= 0.5 then
 			state.currentFps = math.floor((state.fpsFrames / state.fpsAccum) + 0.5)
@@ -4316,12 +4792,18 @@ F.addConn(S.Run.RenderStepped:Connect(function(dt)
 			state.fpsFrames = 0
 		end
 		if state.authenticated then
-			local root = F.getCharParts()
-			if root and UI.PosCoordLbl then
-				UI.PosCoordLbl.Text = string.format("%.1f, %.1f, %.1f", root.Position.X, root.Position.Y, root.Position.Z)
-			end
-			F.stepZones()
-			F.stepAutoJoin()
+			pcall(function()
+				local root = F.getCharParts()
+				if UI.PosCoordLbl then
+					if root then
+						UI.PosCoordLbl.Text = string.format("%.1f, %.1f, %.1f", root.Position.X, root.Position.Y, root.Position.Z)
+					else
+						UI.PosCoordLbl.Text = "Waiting for character..."
+					end
+				end
+			end)
+			pcall(F.stepZones)
+			pcall(F.stepAutoJoin)
 			if UI.DebugStatsLbl and state.activeTab == "debug" then
 				local pCount = 0
 				for _ in pairs(state.profiles) do pCount += 1 end
@@ -4338,11 +4820,18 @@ F.showPasswordGate(function()
 	F.loadZonesFromDisk()
 	F.applyPageLayouts()
 	F.applyTheme()
+	if F.syncPickerVisuals then F.syncPickerVisuals() end
 	F.updateZoneDraftUI()
 	F.rebuildZoneVisuals()
+	F.updateResizeHandlesVisibility()
+	if settings.autoJoinEnabled then F.ensureAutoJoinCache() end
 	F.setActiveTab("main", true)
 	UI.MainFrame.Visible = true
-	UI.MainScale.Scale = 0.9
-	F.tweenProp(UI.MainScale, { Scale = 1 }, 0.25, Enum.EasingStyle.Back, Enum.EasingDirection.Out)
+	if settings.fpsOptimized then
+		UI.MainScale.Scale = 1
+	else
+		UI.MainScale.Scale = 0.9
+		F.tweenProp(UI.MainScale, { Scale = 1 }, 0.25, Enum.EasingStyle.Back, Enum.EasingDirection.Out)
+	end
 	F.debugLog("Chicken Wing Burger Hub " .. CFG.CURRENT_VERSION .. " loaded.")
 end)
